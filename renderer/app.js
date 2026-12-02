@@ -228,10 +228,9 @@ addEventListener('blur', () => ($('#menu').hidden = true));
 
 function connMenu(e, c) {
   // An open remote desktop of this connection (this tab's first), as runOn picks a terminal.
-  const cad = (x) => x.connId === c.id && canCtrlAltDel(x);
-  const desk = current?.panes.find(cad) || allPanes().find(cad);
+  const desk = findPane((x) => x.connId === c.id && isDesk(x));
   menu(e, [
-    ...(desk ? [...deskRows(desk, '', () => selectTab(tabs.find((t) => t.panes.includes(desk)))), '-'] : []),
+    ...(desk ? [...deskRows(desk), '-'] : []),
     ['Connect in new tab', () => connect(c.id)],
     ['Connect in split', () => connect(c.id, true)],
     ...(c.protocol === 'ssh' || c.protocol === 'local' ? (c.commands || []).map((x) => [`Run: ${x.name}`, () => runOn(c.id, x.cmd)]) : []),
@@ -638,9 +637,9 @@ function tabMenu(e, t) {
   const many = t.panes.length > 1, others = tabs.filter((x) => x !== t), right = tabs.slice(tabs.indexOf(t) + 1);
   const closeAll = (list) => () => list.forEach(closeTab);
   // A tab with one session has no pane header to right-click, so its remote desktops are offered here too.
-  const desks = t.panes.filter(canCtrlAltDel);
+  const desks = t.panes.filter(isDesk);
   const sections = [
-    desks.flatMap((p) => deskRows(p, desks.length > 1 ? ` to ${p.title}` : '', () => selectTab(t))),
+    desks.flatMap((p) => deskRows(p, desks.length > 1 ? ` to ${p.title}` : '')),
     [
       ['Rename…', async () => { const n = await ask('Rename tab (empty = automatic)', t.name || ''); if (n !== null && tabs.includes(t)) { t.name = n; render(); } }],
       ['Reconnect', () => reconnect(t)],
@@ -684,7 +683,7 @@ function reconnect(t) {
 }
 
 function focusPane(p) {
-  const t = tabs.find((x) => x.panes.includes(p));
+  const t = tabOf(p);
   if (!t) return;
   t.active = p;
   for (const x of t.panes) x.root.classList.toggle('active', x === p && t.panes.length > 1);
@@ -692,7 +691,7 @@ function focusPane(p) {
 }
 
 function movePane(p, to) {
-  const from = tabs.find((x) => x.panes.includes(p));
+  const from = tabOf(p);
   if (from === to) return;
   if (to && to.panes.length >= MAX_PANES) return toast(`A tab holds up to ${MAX_PANES} sessions`);
   to ||= newTab();
@@ -708,6 +707,16 @@ function paneDrop(node, target) {
 }
 paneDrop($('#tabs'), () => null);
 const allPanes = () => tabs.flatMap((t) => t.panes);
+const tabOf = (p) => tabs.find((t) => t.panes.includes(p));
+// An open pane that passes `ok`: the current tab's first, else any tab's.
+const findPane = (ok) => current?.panes.find(ok) || allPanes().find(ok);
+// Bring a pane's tab forward and give the pane the keyboard.
+function showPane(p) {
+  const t = tabOf(p);
+  if (!t) return;
+  if (t !== current) selectTab(t);
+  focusPane(p);
+}
 
 function mergeInto(t) {
   for (const p of allPanes()) if (!t.panes.includes(p) && t.panes.length < MAX_PANES) movePane(p, t);
@@ -735,7 +744,7 @@ function setFull(p) { // p = the pane to full-screen, or null to leave; pane cla
   focusPane(p || was); // focusPane ignores a pane that is no longer in a tab
 }
 function fsControls() { // what sits under the banana is read from the full-screen pane each time, never remembered
-  $('#fs-cad').hidden = !canCtrlAltDel(fsPane);
+  $('#fs-cad').hidden = !isDesk(fsPane);
   const label = fsPane?.root.querySelector('.pane-head .shared'); // the header's own label, which full screen hides
   $('#fs-shared').hidden = !label;
   $('#fs-shared').textContent = label?.textContent || '';
@@ -752,7 +761,7 @@ function closePane(p) {
   p.closed = true;
   unfull(p);
   p.dispose();
-  const t = tabs.find((x) => x.panes.includes(p));
+  const t = tabOf(p);
   if (!t) return;
   removePane(t, p);
   if (!t.panes.length) dropTab(t);
@@ -774,7 +783,7 @@ function makePane(title, protocol) {
   head.ondragstart = (e) => e.dataTransfer.setData('bp/pane', p.id);
   head.oncontextmenu = (e) => {
     // What this kind of session offers of its own, then what every pane has.
-    const own = canCtrlAltDel(p) ? deskRows(p)
+    const own = isDesk(p) ? deskRows(p)
       : p.term && !p.ended ? cmdsOf(p.connId).map((x) => [`Run: ${x.name}`, () => { runCmd(p, x.cmd); focusPane(p); }]) : [];
     // Split right / down: another session of the same connection next to this one, inside this pane's space.
     const again = (p.connId === 'local' || view.connections.some((c) => c.id === p.connId)) && current.panes.length < MAX_PANES;
@@ -819,12 +828,10 @@ const cmdsOf = (connId) => view.connections.find((c) => c.id === connId)?.comman
 const runCmd = (p, cmd) => p.sid && window.bp.write(p.sid, cmd + '\r');
 // From the sidebar: in an open session of that connection (this tab's first), else in a new one.
 function runOn(connId, cmd) {
-  const live = (x) => x.connId === connId && x.sid && !x.closed && !x.ended;
-  const p = current?.panes.find(live) || allPanes().find(live);
+  const p = findPane((x) => x.connId === connId && x.sid && !x.closed && !x.ended);
   if (!p) return connect(connId, false, null, cmd); // main types it in once the shell is ready
-  selectTab(tabs.find((t) => t.panes.includes(p)));
   runCmd(p, cmd);
-  focusPane(p);
+  showPane(p);
 }
 
 // ---------------------------------------------------------------- terminals
@@ -943,25 +950,26 @@ async function openRemote(p, c) {
 // Ctrl+Alt+Del for a remote desktop, as the X11 keysyms of Control_L, Alt_L and Delete: pressed in that order, released in reverse.
 // It has to be sent this way: this computer's own system takes the real key combination before the app sees it.
 const CTRL_ALT_DEL = [0xFFE3, 0xFFE9, 0xFFFF];
-function canCtrlAltDel(p) { return !!p?.guac && !p.failed; } // a remote desktop whose session has not failed
-// What a remote desktop offers in a menu. `to` names it when a menu lists several; `show` brings its tab forward first.
-const deskRows = (p, to = '', show = () => {}) => [
-  [`Send Ctrl+Alt+Del${to}`, () => { show(); sendCtrlAltDel(p); }],
-  [`Type clipboard${to}`, () => { show(); typeClipboard(p); }],
+function isDesk(p) { return !!p?.guac && !p.failed; } // a remote desktop whose session has not failed
+// What a remote desktop offers in a menu. `to` names it when a menu lists several.
+const deskRows = (p, to = '') => [
+  [`Send Ctrl+Alt+Del${to}`, () => sendCtrlAltDel(p)],
+  [`Type clipboard${to}`, () => typeClipboard(p)],
 ];
 // The clipboard's text typed on a remote desktop as key presses, for where paste does not reach:
 // the Windows sign-in screen, a UAC prompt, a console with no clipboard.
 async function typeClipboard(p) {
-  const keys = keysymsOf(clean((await window.bp.clipboardRead()) || ''));
-  if (!keys.length) return toast('The clipboard has no text to type');
-  if (!canCtrlAltDel(p)) return; // the session ended while the clipboard was being read
-  for (const k of keys) { p.guac.sendKeyEvent(1, k); p.guac.sendKeyEvent(0, k); }
-  focusPane(p);
+  const text = clean((await window.bp.clipboardRead()) || '');
+  if (!text) return toast('The clipboard has no text to type');
+  if (text.length > 2000) return toast('The clipboard is too long to type (over 2000 characters)');
+  if (!isDesk(p)) return; // the session ended while the clipboard was being read
+  for (const k of keysymsOf(text)) { p.guac.sendKeyEvent(1, k); p.guac.sendKeyEvent(0, k); }
+  showPane(p);
 }
 function sendCtrlAltDel(p) {
   for (const k of CTRL_ALT_DEL) p.guac.sendKeyEvent(1, k);
   for (const k of CTRL_ALT_DEL.toReversed()) p.guac.sendKeyEvent(0, k);
-  focusPane(p); // the click took the keyboard away from the remote screen
+  showPane(p); // the click took the keyboard away from the remote screen
 }
 
 // ---------------------------------------------------------------- shortcuts

@@ -1,9 +1,9 @@
 import Guacamole from '../node_modules/guacamole-common-js/dist/esm/guacamole-common.js';
 import { clipboardWays } from './shared.mjs';
 
-// Control characters other than tab and newlines. Removing them stops pasted text from carrying
-// escape sequences, e.g. one that ends a terminal's bracketed paste early and runs a command.
-export const clean = (text) => text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+// Control characters other than tab and newlines, C1 included (0x9B is an 8-bit CSI). Removing them stops
+// pasted text from carrying escape sequences, e.g. one that ends a terminal's bracketed paste early and runs a command.
+export const clean = (text) => text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
 
 // Shares text between the system clipboard and one remote desktop.
 // Remote -> local: when the remote side copies text while its pane is the one you are using.

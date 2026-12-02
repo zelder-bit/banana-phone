@@ -486,12 +486,12 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
       const items = [...document.querySelectorAll('#menu button')];
       items.find((b) => b.textContent === 'Run: answer').click();
       return items.map((b) => b.textContent); })()`);
-    const desktopOnly = (items) => !items.some((x) => x.startsWith('Send Ctrl+Alt+Del') || x.startsWith('Type clipboard'));
-    assert.ok(desktopOnly(paneMenu), 'no Ctrl+Alt+Del or Type clipboard in a terminal\'s menu');
+    const noDeskRows = (items) => !items.some((x) => x.startsWith('Send Ctrl+Alt+Del') || x.startsWith('Type clipboard'));
+    assert.ok(noDeskRows(paneMenu), 'no Ctrl+Alt+Del or Type clipboard in a terminal\'s menu');
     const menuOf = (target) => app.eval(`(() => { ${target}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
       const items = [...document.querySelectorAll('#menu button')].map((b) => b.textContent); document.querySelector('#menu').hidden = true; return items; })()`);
-    assert.ok(desktopOnly(await menuOf("document.querySelector('.tab.active')")), 'not in a terminal tab\'s menu');
-    assert.ok(desktopOnly(await menuOf(row)), 'not in a terminal connection\'s sidebar menu');
+    assert.ok(noDeskRows(await menuOf("document.querySelector('.tab.active')")), 'not in a terminal tab\'s menu');
+    assert.ok(noDeskRows(await menuOf(row)), 'not in a terminal connection\'s sidebar menu');
     await app.waitFor(`${answers} === 2`);
 
     // From the sidebar with no session open: a new one runs "Run on start", then the picked command.

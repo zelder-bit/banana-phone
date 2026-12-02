@@ -2414,7 +2414,7 @@ What sits under the banana besides Minimize and Back to tab depends on the pane,
 
 ```js
 function fsControls() { // what sits under the banana is read from the full-screen pane each time, never remembered
-  $('#fs-cad').hidden = !canCtrlAltDel(fsPane);
+  $('#fs-cad').hidden = !isDesk(fsPane);
   const label = fsPane?.root.querySelector('.pane-head .shared'); // the header's own label, which full screen hides
   $('#fs-shared').hidden = !label;
   $('#fs-shared').textContent = label?.textContent || '';
@@ -2545,7 +2545,7 @@ It goes down the same `bp.write` path as your key presses, followed by `'\r'`, w
 
 * **Run on start** is done by main, not the page: when it opens the session it types every command marked "Run on start", in order, as soon as the shell is ready (see [§6](#opening-a-session)). Doing it there matters for SSH, where the page cannot tell when the shell is up.
 * **Pane header right-click** lists `Run: <name>` for the pane's connection (`cmdsOf(p.connId)`).
-* **Sidebar right-click** lists them too. `runOn(connId, cmd)` uses an open session of that connection (one in the current tab first), or opens one with `connect(connId, false, null, cmd)`, which hands `cmd` to main to type in once the shell is ready.
+* **Sidebar right-click** lists them too. `runOn(connId, cmd)` uses an open session of that connection (`findPane` looks in the current tab first, then in every tab), or opens one with `connect(connId, false, null, cmd)`, which hands `cmd` to main to type in once the shell is ready.
 
 In the edit dialog, the **Saved commands** box (class `term-only`, hidden for RDP and VNC the same way `.rdp-only` fields are) is run by `editCmds(c.commands)`. It works on a copy of the list: the dropdown picks which command the Name / Runs / Run on start fields edit, its last entry "＋ New command" starts a new one as soon as you type, and **Delete** removes the selected one. Cancel throws the copy away; Save sends it as `conn.commands`, using the command itself as the name if you left the name empty. A command with a name but nothing to run can't be saved; a toast says so instead of it vanishing quietly.
 
@@ -2595,47 +2595,48 @@ async function openRemote(p, c) {
 
   * the **pane header**'s menu, when the tab is split;
   * the **tab**'s menu, since a tab with one session hides its pane header, so there is nothing else to right-click. With several remote desktops in the tab it lists one entry per desktop (`Send Ctrl+Alt+Del to <name>`);
-  * the **connection**'s menu in the sidebar, when that connection has a desktop open (the current tab's first, else any tab's, the same way `runOn` picks a terminal). That tab is selected first, so you see the security screen come up.
+  * the **connection**'s menu in the sidebar, when that connection has a desktop open (the current tab's first, else any tab's, found with the same `findPane` that `runOn` uses to pick a terminal). Its tab is brought forward, so you see the security screen come up.
 
   All three menus build their rows with one helper, so they always offer the same things (Ctrl+Alt+Del and **Type clipboard**, below):
 
   ```js
-  const deskRows = (p, to = '', show = () => {}) => [
-    [`Send Ctrl+Alt+Del${to}`, () => { show(); sendCtrlAltDel(p); }],
-    [`Type clipboard${to}`, () => { show(); typeClipboard(p); }],
+  const deskRows = (p, to = '') => [
+    [`Send Ctrl+Alt+Del${to}`, () => sendCtrlAltDel(p)],
+    [`Type clipboard${to}`, () => typeClipboard(p)],
   ];
   ```
 
   ```js
-  const desks = t.panes.filter(canCtrlAltDel);
-  desks.flatMap((p) => deskRows(p, desks.length > 1 ? ` to ${p.title}` : '', () => selectTab(t))),
+  const desks = t.panes.filter(isDesk);
+  desks.flatMap((p) => deskRows(p, desks.length > 1 ? ` to ${p.title}` : '')),
   ```
 
-  A menu row is a label plus the function to run. `to` adds " to <name>" when the menu lists several desktops, and `show` brings the desktop's tab forward first (the pane header doesn't need it, since its tab is already showing, so `show` defaults to a function that does nothing). `filter(canCtrlAltDel)` keeps the panes that rule says yes to; `flatMap` turns each into its two rows and joins them into one list. With no remote desktop the list is empty, and `tabMenu` already drops empty sections, so a terminal's tab menu looks the same as before. Ctrl+Alt+Del is sent by `sendCtrlAltDel(p)`:
+  A menu row is a label plus the function to run. `to` adds " to <name>" when the menu lists several desktops, and the actions themselves finish with `showPane(p)`, which brings the desktop's tab forward if it is not the current one and then gives the pane the keyboard (so the sidebar menu can act on a desktop in another tab, and you see the result). `filter(isDesk)` keeps the panes that rule says yes to; `flatMap` turns each into its two rows and joins them into one list. With no remote desktop the list is empty, and `tabMenu` already drops empty sections, so a terminal's tab menu looks the same as before. Ctrl+Alt+Del is sent by `sendCtrlAltDel(p)`:
 
   ```js
   const CTRL_ALT_DEL = [0xFFE3, 0xFFE9, 0xFFFF];
   function sendCtrlAltDel(p) {
     for (const k of CTRL_ALT_DEL) p.guac.sendKeyEvent(1, k);
     for (const k of CTRL_ALT_DEL.toReversed()) p.guac.sendKeyEvent(0, k);
-    focusPane(p); // the click took the keyboard away from the remote screen
+    showPane(p); // the click took the keyboard away from the remote screen
   }
   ```
 
-  The three numbers are the keysyms of left Control, left Alt and Delete. `sendKeyEvent(1, k)` presses a key and `sendKeyEvent(0, k)` lets it go, so the first loop holds all three down and the second releases them last-pressed-first (`toReversed()` gives a reversed copy and leaves the list alone), the way fingers do. Afterwards `focusPane(p)` gives the keyboard back to the remote screen, because clicking the menu or the button took it away. One rule, `canCtrlAltDel(p)`, decides whether the option is shown: the pane has a Guacamole client (`p.guac`, so never a terminal) and its session has not failed. The menu asks it when it opens. The full-screen button is set by `setFull` whenever the full-screen pane changes, and once more by `openRemote` if a pane gets its client after it went full screen; a pane that fails leaves full screen, so those are the only moments the answer can change. During the short "Connecting…" phase the option is already there, and Guacamole simply drops the keys until the session is up.
+  The three numbers are the keysyms of left Control, left Alt and Delete. `sendKeyEvent(1, k)` presses a key and `sendKeyEvent(0, k)` lets it go, so the first loop holds all three down and the second releases them last-pressed-first (`toReversed()` gives a reversed copy and leaves the list alone), the way fingers do. Afterwards `showPane(p)` gives the keyboard back to the remote screen (and shows its tab), because clicking the menu or the button took it away. One rule, `isDesk(p)`, decides whether the option is shown: the pane has a Guacamole client (`p.guac`, so never a terminal) and its session has not failed. The menu asks it when it opens. The full-screen button is set by `setFull` whenever the full-screen pane changes, and once more by `openRemote` if a pane gets its client after it went full screen; a pane that fails leaves full screen, so those are the only moments the answer can change. During the short "Connecting…" phase the option is already there, and Guacamole simply drops the keys until the session is up.
 * **Type clipboard** types the text on your clipboard into the remote desktop as key presses. Use it where paste does not reach: the Windows sign-in screen, a UAC prompt, a console with no clipboard, or a connection whose clipboard sharing is switched off. Unlike clipboard sharing it never happens by itself. It only runs when you pick it, so it is offered whatever the connection's Clipboard choice is.
 
   ```js
   async function typeClipboard(p) {
-    const keys = keysymsOf(clean((await window.bp.clipboardRead()) || ''));
-    if (!keys.length) return toast('The clipboard has no text to type');
-    if (!canCtrlAltDel(p)) return; // the session ended while the clipboard was being read
-    for (const k of keys) { p.guac.sendKeyEvent(1, k); p.guac.sendKeyEvent(0, k); }
-    focusPane(p);
+    const text = clean((await window.bp.clipboardRead()) || '');
+    if (!text) return toast('The clipboard has no text to type');
+    if (text.length > 2000) return toast('The clipboard is too long to type (over 2000 characters)');
+    if (!isDesk(p)) return; // the session ended while the clipboard was being read
+    for (const k of keysymsOf(text)) { p.guac.sendKeyEvent(1, k); p.guac.sendKeyEvent(0, k); }
+    showPane(p);
   }
   ```
 
-  `clean` (from `clipboard.js`) first removes control characters, the same as for a paste. `keysymsOf`, in `shared.mjs`, turns each character into the X11 **keysym** Guacamole sends for a key:
+  `clean` (from `clipboard.js`) first removes control characters, the same as for a paste. Text longer than 2000 characters (counted after `clean`) is refused with a toast: it is typed in one go and cannot be stopped, so a log file or script left on the clipboard should not end up typed into an admin console, and the page would freeze while looping over megabytes. The limit is for passwords and short strings, which is what this is for. `keysymsOf`, in `shared.mjs`, turns each character into the X11 **keysym** Guacamole sends for a key:
 
   ```js
   export const keysymsOf = (text) => [...text.replace(/\r\n?/g, '\n')].map((ch) => {
@@ -2644,7 +2645,7 @@ async function openRemote(p, c) {
   });
   ```
 
-  Up to `U+00FF` (plain letters, digits, `é`) a keysym is simply the character's code point. Beyond that, X11 defines a keysym for every Unicode character as `0x01000000` plus its code point. Enter (`0xFF0D`) and Tab (`0xFF09`) have keysyms of their own. A Windows line end `\r\n` (or a lone `\r`) becomes one Enter. `[...text]` splits the string into characters, keeping an emoji whole where `text.split('')` would cut it in two. You never press Shift yourself: guacd knows that `A` needs Shift on the server's keyboard layout and adds it. Each key is pressed (`1`) and released (`0`), then the keyboard goes back to the desktop. The `canCtrlAltDel` check after the `await` is there because reading the clipboard is an IPC round trip, and the session might have ended meanwhile.
+  Up to `U+00FF` (plain letters, digits, `é`) a keysym is simply the character's code point. Beyond that, X11 defines a keysym for every Unicode character as `0x01000000` plus its code point. Enter (`0xFF0D`) and Tab (`0xFF09`) have keysyms of their own. A Windows line end `\r\n` (or a lone `\r`) becomes one Enter. `[...text]` splits the string into characters, keeping an emoji whole where `text.split('')` would cut it in two. (Guacamole's own `Keyboard.type` is not used for this: it steps one UTF-16 unit at a time and types a stray low surrogate after each character outside the BMP.) You never press Shift yourself: guacd knows that `A` needs Shift on the server's keyboard layout and adds it. Each key is pressed (`1`) and released (`0`), then the keyboard goes back to the desktop. The `isDesk` check after the `await` is there because reading the clipboard is an IPC round trip, and the session might have ended meanwhile.
 * Signing out of Windows (or choosing Disconnect in its Start menu) closes the pane by itself, and the tab with it when it was the tab's only pane. The trick is in what guacd does *not* send. When a session ends badly (server unreachable, idle timeout, another login took the session, an administrator logged you off), guacd first sends an `error` instruction with a status code. When it ends normally ("Manually logged off.", "Manually disconnected."), guacd 1.6 sends no error at all (`guac_rdp_client_abort` in guacd's `error.c` sends one only when the status is not SUCCESS), only its usual `disconnect` instruction. Either instruction makes the Guacamole client disconnect, which moves it to state 5. So a session that was up and then reached state 5 without an error is one you ended yourself.
 
 ```js
@@ -2686,7 +2687,7 @@ ipcMain.on('clipboard:write', (_e, text) => { if (typeof text === 'string') clip
 `renderer/clipboard.js` connects one Guacamole client to that:
 
 ```js
-export const clean = (text) => text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '');
+export const clean = (text) => text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
 
 export function shareClipboard(client, target, bp, mode) {
   const { toRemote, fromRemote } = clipboardWays(mode);
@@ -2725,7 +2726,7 @@ export function shareClipboard(client, target, bp, mode) {
 }
 ```
 
-* **`clean`** removes control characters except tab and newlines. A hostile remote host could otherwise put an escape sequence on your clipboard, such as `ESC[201~`, which ends a terminal's *bracketed paste* early: anything after it would run as typed commands when you paste into a local shell. `[\x00-\x08…]` is a regex character class of ranges written as hexadecimal character codes.
+* **`clean`** removes control characters except tab and newlines, including the C1 range `U+0080`–`U+009F`: `0x9B` is an 8-bit form of the escape-sequence start (CSI), which some terminals treat like `ESC[`. A hostile remote host could otherwise put an escape sequence on your clipboard, such as `ESC[201~`, which ends a terminal's *bracketed paste* early: anything after it would run as typed commands when you paste into a local shell. `[\x00-\x08…]` is a regex character class of ranges written as hexadecimal character codes.
 * **Remote → local.** When you copy on the remote desktop, guacd sends a `clipboard` instruction that opens a **stream**, then the text in one or more `blob` chunks, then `end`. `Guacamole.StringReader` reassembles the chunks (and decodes UTF-8, so `pässwörd ✓` arrives intact); `onend` writes the result to your clipboard, but only if that pane is the one you are using (`document.activeElement === target`, with the window focused) and the text is not empty. A pane in the background, or in another tab, can never replace what you just copied. Anything that is not text (an image, for example) is refused with an **ack** carrying an error code, which tells guacd to stop sending that stream.
 * **Local → remote.** There is no event for "the system clipboard changed", so the pane pushes your clipboard to the remote side whenever it **gains focus**: when you click into it, and also when you come back to the window from another app (the focused element receives `focus` again). Paste on the remote desktop then pastes what you copied locally. `createClipboardStream` opens the outgoing stream and `StringWriter` sends the text.
 * `received` guards a small race. Reading the clipboard is an IPC round trip; if a remote copy lands while `push` is waiting for it, the text `push` read is already out of date, so it gives up instead of overwriting the remote side with it. The counter changing across the `await` is how it notices.
