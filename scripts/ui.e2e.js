@@ -487,6 +487,10 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
       items.find((b) => b.textContent === 'Run: answer').click();
       return items.map((b) => b.textContent); })()`);
     assert.ok(!paneMenu.includes('Send Ctrl+Alt+Del'), 'no Ctrl+Alt+Del in a terminal\'s menu');
+    const menuOf = (target) => app.eval(`(() => { ${target}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
+      const items = [...document.querySelectorAll('#menu button')].map((b) => b.textContent); document.querySelector('#menu').hidden = true; return items; })()`);
+    assert.ok(!(await menuOf("document.querySelector('.tab.active')")).some((x) => x.startsWith('Send Ctrl+Alt+Del')), 'no Ctrl+Alt+Del in a terminal tab\'s menu');
+    assert.ok(!(await menuOf(row)).includes('Send Ctrl+Alt+Del'), 'no Ctrl+Alt+Del in a terminal connection\'s sidebar menu');
     await app.waitFor(`${answers} === 2`);
 
     // From the sidebar with no session open: a new one runs "Run on start", then the picked command.

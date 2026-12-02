@@ -227,7 +227,11 @@ addEventListener('click', () => ($('#menu').hidden = true));
 addEventListener('blur', () => ($('#menu').hidden = true));
 
 function connMenu(e, c) {
+  // An open remote desktop of this connection (this tab's first), as runOn picks a terminal.
+  const cad = (x) => x.connId === c.id && canCtrlAltDel(x);
+  const desk = current?.panes.find(cad) || allPanes().find(cad);
   menu(e, [
+    ...(desk ? [['Send Ctrl+Alt+Del', () => { selectTab(tabs.find((t) => t.panes.includes(desk))); sendCtrlAltDel(desk); }], '-'] : []),
     ['Connect in new tab', () => connect(c.id)],
     ['Connect in split', () => connect(c.id, true)],
     ...(c.protocol === 'ssh' || c.protocol === 'local' ? (c.commands || []).map((x) => [`Run: ${x.name}`, () => runOn(c.id, x.cmd)]) : []),
@@ -633,7 +637,10 @@ document.querySelectorAll('[data-layout]').forEach((b) => (b.onclick = () => cur
 function tabMenu(e, t) {
   const many = t.panes.length > 1, others = tabs.filter((x) => x !== t), right = tabs.slice(tabs.indexOf(t) + 1);
   const closeAll = (list) => () => list.forEach(closeTab);
+  // A tab with one session has no pane header to right-click, so its remote desktops are offered here too.
+  const desks = t.panes.filter(canCtrlAltDel);
   const sections = [
+    desks.map((p) => [desks.length > 1 ? `Send Ctrl+Alt+Del to ${p.title}` : 'Send Ctrl+Alt+Del', () => { selectTab(t); sendCtrlAltDel(p); }]),
     [
       ['Rename…', async () => { const n = await ask('Rename tab (empty = automatic)', t.name || ''); if (n !== null && tabs.includes(t)) { t.name = n; render(); } }],
       ['Reconnect', () => reconnect(t)],

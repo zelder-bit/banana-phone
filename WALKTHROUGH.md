@@ -2591,7 +2591,18 @@ async function openRemote(p, c) {
 * `Guacamole.Keyboard(p.body)` listens **only on that pane**, so with four desktops in a grid your typing goes only to the one you clicked. It sends X11 "keysyms", which handle keyboard layouts and modifier keys properly. `return false` stops the browser acting on the key itself (e.g. Ctrl+W would otherwise not reach Windows).
 * A ResizeObserver scales the display to fit the pane straight away, then (after the pane has been still for 300 ms, a **debounce**) calls `client.sendSize(w, h)` to ask the remote desktop for the new resolution.
 * `client.onstatechange` and `client.onerror` drive the status overlay: it disappears when connected (state 3) and shows the error message, for example "Connection failed (server unreachable?)", if guacd cannot reach the host.
-* **Ctrl+Alt+Del** cannot be typed: your own computer takes that combination before banana-phone sees it. So it is an option, in the pane header's right-click menu (**Send Ctrl+Alt+Del**) and as a button under the full-screen banana. Both call `sendCtrlAltDel(p)`:
+* **Ctrl+Alt+Del** cannot be typed: your own computer takes that combination before banana-phone sees it. So it is an option in three right-click menus and as a button under the full-screen banana:
+
+  * the **pane header**'s menu, when the tab is split;
+  * the **tab**'s menu, since a tab with one session hides its pane header, so there is nothing else to right-click. With several remote desktops in the tab it lists one entry per desktop (`Send Ctrl+Alt+Del to <name>`);
+  * the **connection**'s menu in the sidebar, when that connection has a desktop open (the current tab's first, else any tab's, the same way `runOn` picks a terminal). That tab is selected first, so you see the security screen come up.
+
+  ```js
+  const desks = t.panes.filter(canCtrlAltDel);
+  desks.map((p) => [desks.length > 1 ? `Send Ctrl+Alt+Del to ${p.title}` : 'Send Ctrl+Alt+Del', () => { selectTab(t); sendCtrlAltDel(p); }]),
+  ```
+
+  `filter(canCtrlAltDel)` passes each pane to `canCtrlAltDel` and keeps those it says yes to. With no remote desktop the list is empty, and `tabMenu` already drops empty sections, so a terminal's tab menu looks the same as before. Every one of these calls `sendCtrlAltDel(p)`:
 
   ```js
   const CTRL_ALT_DEL = [0xFFE3, 0xFFE9, 0xFFFF];
