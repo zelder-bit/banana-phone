@@ -93,6 +93,8 @@ All steps use local terminals only. No SSH, RDP or VNC session is opened. The SS
 | saved password: kept on an edit, asked for again when the server changes, copied by Duplicate only to the same server | The password box says "(copied)" or "(unchanged)" until the host is changed, then asks for the password again; a duplicate saved for another host has no password, an edit that changes nothing keeps it, and an edit that changes the host removes it. |
 | the sidebar grip widens the list, collapse still hides it, and the width survives a reload | Dragging the sidebar's edge widens it by the distance dragged, Ctrl+B-style collapse still slides it fully out at the new width, and after a reload the width is the same. This step reloads the window, so it must stay last. |
 
+A separate test, **typing exit closes the session's pane, and the tab with its last one**, opens two local terminals in one tab and types `exit` into each. The first `exit` closes only that pane; the second closes the tab too. That is the "you ended it, so it closes" path; the "ended in error, so the message stays" path and RDP sign-out need a real SSH or Windows server and are checked by hand.
+
 The two drag steps do not use a real mouse drag. Real mouse drags sent through DevTools do not start HTML drag-and-drop, so the test fires synthetic `dragstart`, `dragover` and `drop` events on the row and the folder. It proves the drop handling works, not that a real mouse drag starts one. (The two gutter steps do use real mouse events.)
 
 The full screen step checks that the pane covers the page. It does not check that the real window went full screen at the window-manager level.

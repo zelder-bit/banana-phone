@@ -17,7 +17,7 @@ contextBridge.exposeInMainWorld('bp', {
   resize: (id, c, r) => ipcRenderer.send('session:resize', id, c, r),
   close: (id) => ipcRenderer.send('session:close', id),
   onData: (fn) => ipcRenderer.on('session:data', (_e, id, d) => fn(id, d)),
-  onExit: (fn) => ipcRenderer.on('session:exit', (_e, id) => fn(id)),
+  onExit: (fn) => ipcRenderer.on('session:exit', (_e, id, clean) => fn(id, clean)),
   fullScreen: (on) => ipcRenderer.send('win:fullscreen', on),
   onLeftFullScreen: (fn) => ipcRenderer.on('win:left-fullscreen', () => fn()),
   minimize: () => ipcRenderer.send('win:minimize'),
