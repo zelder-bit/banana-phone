@@ -9,7 +9,7 @@ A small, fruity connection manager for Linux: SSH and local terminals, plus RDP 
 ## Features
 
 - **SSH, RDP, VNC and local terminals.** RDP supports Active Directory logins, admin sessions and Remote Desktop Gateways (gateway support has not yet been tried against a real gateway).
-- **Tabs and splits.** Side by side, stacked, a grid, or nested splits (right-click a pane's header), up to eight sessions per tab. Drag gutters to resize, drag panes between tabs. Right-click a tab to rename, duplicate, reconnect or close it.
+- **Tabs and splits.** Side by side, stacked, a grid, or nested splits (right-click a pane's header), up to eight sessions per tab. Drag gutters to resize, drag panes between tabs. Right-click a tab to rename, duplicate, reconnect or close it. Signing out or typing `exit` closes that session's pane by itself.
 - **Full screen** (Ctrl+Alt+F), with a faint banana at the top for Minimize, Back to tab and Send Ctrl+Alt+Del.
 - **Folders** with fruit icons, in a resizable sidebar (Ctrl+B). Drag to reorder and nest; open a whole folder as a split.
 - **Quick search** (Ctrl+K) by name, host, user, folder or tag.
@@ -47,7 +47,7 @@ Download `banana-phone-<version>.AppImage` from the [latest release](https://git
 Bump `version` in `package.json`, merge to `main`, then tag that commit:
 
 ```bash
-git tag v0.5.0 && git push origin v0.5.0
+git tag v0.5.1 && git push origin v0.5.1
 ```
 
 The Release workflow runs the tests and the walkthrough check, builds the AppImage, and publishes a GitHub release with the AppImage and `requirements.txt` attached. The tag must match the version in `package.json`.
