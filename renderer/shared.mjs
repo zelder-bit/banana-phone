@@ -38,10 +38,10 @@ export const gatewayPort = (c) => Number(c.gatewayPort) || 443;
 // password only while these stay the same, and the edit dialog says so while you type.
 export const gatewayWho = (c) => JSON.stringify([c.gatewayHost || '', gatewayPort(c), c.gatewayUsername || '']);
 
-// Not Guacamole.Keyboard.type: it also types a stray low surrogate after each character outside the BMP.
 // The X11 keysyms that type `text` on a remote desktop, one key press each. Up to U+00FF a keysym is the
 // character's code point, above it 0x01000000 + the code point; Enter and Tab have their own, and a Windows
 // line end (\r\n) is one Enter. Control characters must be removed first (clean in clipboard.js).
+// Not Guacamole.Keyboard.type: it also types a stray low surrogate after each character outside the BMP.
 export const keysymsOf = (text) => [...text.replace(/\r\n?/g, '\n')].map((ch) => {
   const c = ch.codePointAt(0);
   return ch === '\n' ? 0xFF0D : ch === '\t' ? 0xFF09 : c < 0x100 ? c : 0x01000000 + c;
