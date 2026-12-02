@@ -557,7 +557,7 @@ The page sends the new password in plain text over IPC (it lives in your own pro
 ```js
 function openSsh(id, conn, cols, rows, start) {
   const client = new Client();
-  let stream, failed = false;
+  let stream, exited = false, failed = false;
   const out = (s) => send('session:data', id, s);
   const password = dec(conn.password);
 
@@ -567,14 +567,15 @@ function openSsh(id, conn, cols, rows, start) {
       stream = s;
       s.on('data', (d) => out(d.toString('utf8')));
       s.stderr.on('data', (d) => out(d.toString('utf8')));
+      s.on('exit', (code, signal) => { exited = !signal; }); // the shell ended by itself (exit, logout), not killed
       s.on('close', () => { client.end(); });
     });
   });
   // With a key file the stored secret is its passphrase, so it must never go to the server.
   client.on('keyboard-interactive', (_n, _i, _l, prompts, finish) => finish(privateKey ? [] : prompts.map(() => password)));
   client.on('error', (e) => { failed = true; out(`\r\n\x1b[31m${e.message}\x1b[0m\r\n`); });
-  // Clean: the shell opened and nothing went wrong, so you ended it (exit, logout). The page then closes the pane.
-  client.on('close', () => { sessions.delete(id); send('session:exit', id, !!stream && !failed); });
+  // Clean: the shell exited by itself and nothing went wrong, so you ended it (exit, logout). The page then closes the pane.
+  client.on('close', () => { sessions.delete(id); send('session:exit', id, exited && !failed); });
   ...
 ```
 
@@ -583,7 +584,7 @@ function openSsh(id, conn, cols, rows, start) {
 * `` `…${err.message}…` `` is a **template literal**: backticks allow `${expression}` inside a string.
 * `\r\n` is carriage return + line feed: terminals need both to start a new line at column 0.
 * `\x1b[31m … \x1b[0m` are **ANSI escape codes**. `\x1b` is the Escape character; `[31m` means "red text", `[0m` means "reset". That is how the error appears red in the terminal.
-* **Clean or not.** `'close'` fires however the connection ends, so main also tells the page *how* it ended. `!!stream && !failed` is true only when the shell actually opened (`stream` is set in the shell callback) and no `'error'` fired since. That is the case when you type `exit` or `logout`: the page then closes the pane. A wrong password, a refused host key, an unreachable host or a network that drops mid-session all set `failed` (or never open a shell), so the pane stays with the red message on it. `!!` turns any value into `true` or `false`.
+* **Clean or not.** `'close'` fires however the connection ends, so main also tells the page *how* it ended. `exited && !failed` is true only when the server reported that the shell ended by itself and no `'error'` fired. The server sends the shell's exit status as an `'exit'` event on the stream: `(code)` when the shell exited, or `(null, signal)` when it was killed. That is the case when you type `exit` or `logout`: the page then closes the pane. These keep the pane, with any message on it: a wrong password, a refused host key or an unreachable host (they set `failed` or never open a shell), a shell killed on the server (a signal), and a connection that closes with no exit status at all (server rebooted, network dropped). One thing it can't tell apart is the remote shell's own idle logout (`TMOUT`), which exits like `exit` does.
 * `keyboard-interactive` is a login method some servers use instead of plain `password` (common with PAM). We answer every prompt with the stored password, except when a key file is set (see below).
 
 Connecting:
@@ -699,12 +700,12 @@ function openLocal(id, cols, rows, start) {
   const p = pty.spawn(shell, [], { name: 'xterm-256color', cols, rows, cwd: os.homedir(), env: shellEnv() });
   for (const d of start) p.write(d); // the pty holds them until the shell reads its input
   p.onData((d) => send('session:data', id, d));
-  p.onExit(() => { sessions.delete(id); send('session:exit', id, true); }); // exit or Ctrl+D: always you
+  p.onExit(({ exitCode, signal }) => { sessions.delete(id); send('session:exit', id, exitCode === 0 && !signal); }); // a shell that could not start exits 1: keep its message
   return { write: (d) => p.write(d), resize: (c, r) => p.resize(c, r), close: () => p.kill() };
 }
 ```
 
-A local shell only ends because you ended it (`exit`, Ctrl+D) or the pane was closed, so its `session:exit` always says `true`: clean, close the pane.
+`onExit` gets the shell's exit code and the signal that killed it, if one did. Exit code `0` with no signal is you typing `exit` or pressing Ctrl+D: clean, close the pane. A shell that could not start (say `$SHELL` names a program you uninstalled) makes node-pty print `execvp(3) failed.` and exit with code 1. Then the pane stays, so you can read why. The price: `exit` straight after a failing command also exits non-zero and leaves the pane with its "press any key" hint. `({ exitCode, signal })` **destructures** the object node-pty passes, taking two of its fields as variables.
 
 `shellEnv()` hands the shell your environment minus what the AppImage launcher adds:
 
@@ -2602,7 +2603,7 @@ async function openRemote(p, c) {
   ```
 
   The three numbers are the keysyms of left Control, left Alt and Delete. `sendKeyEvent(1, k)` presses a key and `sendKeyEvent(0, k)` lets it go, so the first loop holds all three down and the second releases them last-pressed-first (`toReversed()` gives a reversed copy and leaves the list alone), the way fingers do. Afterwards `focusPane(p)` gives the keyboard back to the remote screen, because clicking the menu or the button took it away. One rule, `canCtrlAltDel(p)`, decides whether the option is shown: the pane has a Guacamole client (`p.guac`, so never a terminal) and its session has not failed. The menu asks it when it opens. The full-screen button is set by `setFull` whenever the full-screen pane changes, and once more by `openRemote` if a pane gets its client after it went full screen; a pane that fails leaves full screen, so those are the only moments the answer can change. During the short "Connecting…" phase the option is already there, and Guacamole simply drops the keys until the session is up.
-* Signing out of Windows (or choosing Disconnect in its Start menu) closes the pane by itself, and the tab with it when it was the tab's only pane. The trick is in what guacd does *not* send. When a session ends badly (server unreachable, idle timeout, another login took the session, an administrator logged you off) guacd first sends an `error` instruction with a status code, and only then hangs up. When it ends normally ("Manually logged off.", "Manually disconnected.") guacd 1.6 sends no error at all: it just hangs up (`guac_rdp_client_abort` in guacd's `error.c` sends one only when the status is not SUCCESS). So a session that was up and then disconnected without an error is one you ended yourself.
+* Signing out of Windows (or choosing Disconnect in its Start menu) closes the pane by itself, and the tab with it when it was the tab's only pane. The trick is in what guacd does *not* send. When a session ends badly (server unreachable, idle timeout, another login took the session, an administrator logged you off), guacd first sends an `error` instruction with a status code. When it ends normally ("Manually logged off.", "Manually disconnected."), guacd 1.6 sends no error at all (`guac_rdp_client_abort` in guacd's `error.c` sends one only when the status is not SUCCESS), only its usual `disconnect` instruction. Either instruction makes the Guacamole client disconnect, which moves it to state 5. So a session that was up and then reached state 5 without an error is one you ended yourself.
 
 ```js
 const fail = (msg) => { p.failed = true; unfull(p); status(p, msg, true); }; // the one way a remote session ends in error
@@ -2618,7 +2619,7 @@ client.onerror = (e) => {
 
 State `3` is CONNECTED and `5` is DISCONNECTED. `p.up` remembers that the session got as far as CONNECTED. A pane whose websocket never got there (the bridge was down, say) still shows "Disconnected" instead of vanishing. `onerror` runs *before* the client disconnects, so by the time state 5 arrives `p.failed` is already set for every ending with an error, and the pane keeps its message. `!p.closed` skips panes you closed yourself (their `dispose` disconnects too). `cond ? a : b` runs `a` if `cond` is true, else `b`. Older guacd versions did send a normal end as an error with status `0` (SUCCESS), so `onerror` ignores that one and lets state 5 close the pane: one way out, whichever guacd you have.
 
-One known limit, marked `shortcut:` in the code: if the local guacd itself crashes mid-session, guacamole-lite closes the websocket the same way as a normal end, so the pane closes quietly instead of saying "Disconnected".
+One known limit, marked `shortcut:` in the code: if the local guacd itself dies mid-session, it sends neither instruction. Only the websocket closes, and the Guacamole client does not watch for that, so the pane freezes on its last frame. That is how it behaved before this change too.
 
 ### Errors you can see
 

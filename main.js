@@ -238,7 +238,7 @@ async function shareFor(conn, fp, firstSeen) {
 
 function openSsh(id, conn, cols, rows, start) {
   const client = new Client();
-  let stream, failed = false;
+  let stream, exited = false, failed = false;
   const out = (s) => send('session:data', id, s);
   const hostId = sshId(conn);
   const password = dec(conn.password);
@@ -250,14 +250,15 @@ function openSsh(id, conn, cols, rows, start) {
       for (const d of start) s.write(d); // saved commands wait for the shell; keys typed before it are dropped (below)
       s.on('data', (d) => out(d.toString('utf8')));
       s.stderr.on('data', (d) => out(d.toString('utf8')));
+      s.on('exit', (code, signal) => { exited = !signal; }); // the shell ended by itself (exit, logout), not killed
       s.on('close', () => { client.end(); });
     });
   });
   // With a key file the stored secret is its passphrase, so it must never go to the server.
   client.on('keyboard-interactive', (_n, _i, _l, prompts, finish) => finish(privateKey ? [] : prompts.map(() => password)));
   client.on('error', (e) => { failed = true; out(`\r\n\x1b[31m${e.message}\x1b[0m\r\n`); });
-  // Clean: the shell opened and nothing went wrong, so you ended it (exit, logout). The page then closes the pane.
-  client.on('close', () => { sessions.delete(id); send('session:exit', id, !!stream && !failed); });
+  // Clean: the shell exited by itself and nothing went wrong, so you ended it (exit, logout). The page then closes the pane.
+  client.on('close', () => { sessions.delete(id); send('session:exit', id, exited && !failed); });
 
   let privateKey;
   if (conn.keyPath) {
@@ -305,7 +306,7 @@ function openLocal(id, cols, rows, start) {
   const p = pty.spawn(shell, [], { name: 'xterm-256color', cols, rows, cwd: os.homedir(), env: shellEnv() });
   for (const d of start) p.write(d); // the pty holds them until the shell reads its input
   p.onData((d) => send('session:data', id, d));
-  p.onExit(() => { sessions.delete(id); send('session:exit', id, true); }); // exit or Ctrl+D: always you
+  p.onExit(({ exitCode, signal }) => { sessions.delete(id); send('session:exit', id, exitCode === 0 && !signal); }); // a shell that could not start exits 1: keep its message
   return { write: (d) => p.write(d), resize: (c, r) => p.resize(c, r), close: () => p.kill() };
 }
 

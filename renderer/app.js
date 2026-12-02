@@ -910,9 +910,9 @@ async function openRemote(p, c) {
   const fail = (msg) => { p.failed = true; unfull(p); status(p, msg, true); }; // the one way a remote session ends in error
   client.onstatechange = (s) => {
     if (s === 3) { p.up = true; status(p, null); clip.onConnected(); } // CONNECTED
-    // guacd sends no error when the session ends normally (you signed out, or chose Disconnect): it just hangs up.
+    // A normal end (you signed out, or chose Disconnect) is guacd's `disconnect` with no `error` before it.
     // So a session that was up and ended without an error closes; one that never got up says so.
-    // shortcut: a local guacd crash mid-session also closes the pane silently (guacamole-lite closes with 1000 either way); read the tunnel's close reason if that matters.
+    // shortcut: if guacd itself dies, only the websocket closes and the pane freezes on its last frame; wire the tunnel's onerror if that matters.
     if (s === 5 && !p.closed && !p.failed) p.up ? closePane(p) : fail('Disconnected');
   };
   client.onerror = (e) => {
