@@ -122,6 +122,9 @@ function ensureBridge() {
       { crypt: { cypher: 'AES-256-CBC', key }, log: { level: 'ERRORS' }, maxInactivityTime: 0 },
     );
     server.webSocketServer.on('listening', () => resolve(server.webSocketServer.address().port));
+    // Mouse moves are tiny messages: with Nagle's algorithm on, each waits for guacd to acknowledge the one
+    // before (8 ms typical, up to 40 ms, measured). guacamole-lite never turns it off. A share's unix socket has no Nagle.
+    server.on('open', (c) => c.guacdClient?.guacdConnection.setNoDelay(true));
   });
   return bridge;
 }
