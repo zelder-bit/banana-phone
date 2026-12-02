@@ -778,3 +778,18 @@ test('a share saved earlier is kept on edit and on Duplicate, with no choosing a
   assert.strictEqual(await save({ name: 'inner', protocol: 'rdp', host: 'win.test', shares: [{ path: folder, writable: false }] }), 3);
   assert.match(await save({ name: 'both', protocol: 'rdp', host: 'win.test', shares: [{ path: folder, writable: false }, { path: folder, writable: true }] }), /twice/);
 });
+
+// Ending the shell yourself closes its pane; a split keeps its other sessions, and the last one takes the tab with it.
+test('typing exit closes the session\'s pane, and the tab with its last one', async (t) => {
+  const app = await launch();
+  t.after(() => app.close());
+  const exit = async () => { await app.type('exit'); await app.key('Enter', 'Enter', 13); };
+  await app.click('#new-term');
+  await app.click('#new-term', SHIFT);
+  await app.waitFor(`${count('.tab')} === 1 && ${count('.xterm')} === 2 && document.activeElement?.closest(".xterm")`);
+  await exit(); // in the focused (new) pane
+  await app.waitFor(`${count('.tab')} === 1 && ${count('.xterm')} === 1`);
+  await app.click('.xterm');
+  await exit();
+  await app.waitFor(`${count('.tab')} === 0 && ${count('.xterm')} === 0`);
+});

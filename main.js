@@ -238,7 +238,7 @@ async function shareFor(conn, fp, firstSeen) {
 
 function openSsh(id, conn, cols, rows, start) {
   const client = new Client();
-  let stream;
+  let stream, failed = false;
   const out = (s) => send('session:data', id, s);
   const hostId = sshId(conn);
   const password = dec(conn.password);
@@ -255,8 +255,9 @@ function openSsh(id, conn, cols, rows, start) {
   });
   // With a key file the stored secret is its passphrase, so it must never go to the server.
   client.on('keyboard-interactive', (_n, _i, _l, prompts, finish) => finish(privateKey ? [] : prompts.map(() => password)));
-  client.on('error', (e) => out(`\r\n\x1b[31m${e.message}\x1b[0m\r\n`));
-  client.on('close', () => { sessions.delete(id); send('session:exit', id); });
+  client.on('error', (e) => { failed = true; out(`\r\n\x1b[31m${e.message}\x1b[0m\r\n`); });
+  // Clean: the shell opened and nothing went wrong, so you ended it (exit, logout). The page then closes the pane.
+  client.on('close', () => { sessions.delete(id); send('session:exit', id, !!stream && !failed); });
 
   let privateKey;
   if (conn.keyPath) {
@@ -304,7 +305,7 @@ function openLocal(id, cols, rows, start) {
   const p = pty.spawn(shell, [], { name: 'xterm-256color', cols, rows, cwd: os.homedir(), env: shellEnv() });
   for (const d of start) p.write(d); // the pty holds them until the shell reads its input
   p.onData((d) => send('session:data', id, d));
-  p.onExit(() => { sessions.delete(id); send('session:exit', id); });
+  p.onExit(() => { sessions.delete(id); send('session:exit', id, true); }); // exit or Ctrl+D: always you
   return { write: (d) => p.write(d), resize: (c, r) => p.resize(c, r), close: () => p.kill() };
 }
 

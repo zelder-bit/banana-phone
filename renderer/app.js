@@ -855,11 +855,12 @@ async function openTerm(p, c, run) {
 }
 
 window.bp.onData((id, d) => terms.get(id)?.term.write(d));
-window.bp.onExit((id) => {
+window.bp.onExit((id, clean) => {
   const p = terms.get(id);
   if (!p) return;
   terms.delete(id);
   p.ended = true; // saved commands skip it from now on
+  if (clean) return closePane(p); // you typed exit or logged out: the pane (and a tab left empty) goes too
   unfull(p);
   p.term.write('\r\n\x1b[2m[session ended — press any key to close]\x1b[0m');
   p.term.onKey(() => closePane(p));
@@ -908,12 +909,14 @@ async function openRemote(p, c) {
   const clip = shareClipboard(client, p.body, window.bp, c.clipboard);
   const fail = (msg) => { p.failed = true; unfull(p); status(p, msg, true); }; // the one way a remote session ends in error
   client.onstatechange = (s) => {
-    if (s === 3) { status(p, null); clip.onConnected(); } // CONNECTED
-    if (s === 5 && !p.closed && !p.failed) fail('Disconnected');
+    if (s === 3) { p.up = true; status(p, null); clip.onConnected(); } // CONNECTED
+    // guacd sends no error when the session ends normally (you signed out, or chose Disconnect): it just hangs up.
+    // So a session that was up and ended without an error closes; one that never got up says so.
+    // shortcut: a local guacd crash mid-session also closes the pane silently (guacamole-lite closes with 1000 either way); read the tunnel's close reason if that matters.
+    if (s === 5 && !p.closed && !p.failed) p.up ? closePane(p) : fail('Disconnected');
   };
   client.onerror = (e) => {
-    // Status 0 (SUCCESS) is guacd's normal end, e.g. "Manually logged off." when you sign out: just close.
-    if (e.code === 0) return void (p.closed || closePane(p));
+    if (e.code === 0) return; // an older guacd reports a normal end as status 0 (SUCCESS): the DISCONNECTED state above closes the pane
     fail(`${c.host}: ${e.message || 'connection error'}`);
   };
 

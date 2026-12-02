@@ -557,7 +557,7 @@ The page sends the new password in plain text over IPC (it lives in your own pro
 ```js
 function openSsh(id, conn, cols, rows, start) {
   const client = new Client();
-  let stream;
+  let stream, failed = false;
   const out = (s) => send('session:data', id, s);
   const password = dec(conn.password);
 
@@ -572,8 +572,9 @@ function openSsh(id, conn, cols, rows, start) {
   });
   // With a key file the stored secret is its passphrase, so it must never go to the server.
   client.on('keyboard-interactive', (_n, _i, _l, prompts, finish) => finish(privateKey ? [] : prompts.map(() => password)));
-  client.on('error', (e) => out(`\r\n\x1b[31m${e.message}\x1b[0m\r\n`));
-  client.on('close', () => { sessions.delete(id); send('session:exit', id); });
+  client.on('error', (e) => { failed = true; out(`\r\n\x1b[31m${e.message}\x1b[0m\r\n`); });
+  // Clean: the shell opened and nothing went wrong, so you ended it (exit, logout). The page then closes the pane.
+  client.on('close', () => { sessions.delete(id); send('session:exit', id, !!stream && !failed); });
   ...
 ```
 
@@ -582,6 +583,7 @@ function openSsh(id, conn, cols, rows, start) {
 * `` `…${err.message}…` `` is a **template literal**: backticks allow `${expression}` inside a string.
 * `\r\n` is carriage return + line feed: terminals need both to start a new line at column 0.
 * `\x1b[31m … \x1b[0m` are **ANSI escape codes**. `\x1b` is the Escape character; `[31m` means "red text", `[0m` means "reset". That is how the error appears red in the terminal.
+* **Clean or not.** `'close'` fires however the connection ends, so main also tells the page *how* it ended. `!!stream && !failed` is true only when the shell actually opened (`stream` is set in the shell callback) and no `'error'` fired since. That is the case when you type `exit` or `logout`: the page then closes the pane. A wrong password, a refused host key, an unreachable host or a network that drops mid-session all set `failed` (or never open a shell), so the pane stays with the red message on it. `!!` turns any value into `true` or `false`.
 * `keyboard-interactive` is a login method some servers use instead of plain `password` (common with PAM). We answer every prompt with the stored password, except when a key file is set (see below).
 
 Connecting:
@@ -697,10 +699,12 @@ function openLocal(id, cols, rows, start) {
   const p = pty.spawn(shell, [], { name: 'xterm-256color', cols, rows, cwd: os.homedir(), env: shellEnv() });
   for (const d of start) p.write(d); // the pty holds them until the shell reads its input
   p.onData((d) => send('session:data', id, d));
-  p.onExit(() => { sessions.delete(id); send('session:exit', id); });
+  p.onExit(() => { sessions.delete(id); send('session:exit', id, true); }); // exit or Ctrl+D: always you
   return { write: (d) => p.write(d), resize: (c, r) => p.resize(c, r), close: () => p.kill() };
 }
 ```
+
+A local shell only ends because you ended it (`exit`, Ctrl+D) or the pane was closed, so its `session:exit` always says `true`: clean, close the pane.
 
 `shellEnv()` hands the shell your environment minus what the AppImage launcher adds:
 
@@ -819,7 +823,7 @@ contextBridge.exposeInMainWorld('bp', {
   open: (connId, cols, rows, run) => ipcRenderer.invoke('session:open', connId, cols, rows, run),
   write: (id, d) => ipcRenderer.send('session:write', id, d),
   onData: (fn) => ipcRenderer.on('session:data', (_e, id, d) => fn(id, d)),
-  onExit: (fn) => ipcRenderer.on('session:exit', (_e, id) => fn(id)),
+  onExit: (fn) => ipcRenderer.on('session:exit', (_e, id, clean) => fn(id, clean)),
 });
 ```
 
@@ -845,7 +849,7 @@ The full list of channels:
 | `session:resize` | send | new terminal size in columns and rows |
 | `session:close` | send | end a terminal session |
 | `session:data` | main → page | terminal output |
-| `session:exit` | main → page | the shell or SSH connection ended |
+| `session:exit` | main → page | the shell or SSH connection ended, and whether cleanly (you ended it) |
 | `clipboard:read` | invoke | the system clipboard's text |
 | `win:fullscreen` | send | `setFullScreen(on)` on the window |
 | `win:minimize` | send | minimize the window |
@@ -2513,7 +2517,22 @@ The loop for a terminal is:
 * xterm.js only *draws* a terminal and turns key presses into the bytes a terminal would send (for example the Up arrow becomes `\x1b[A`). It has no idea where those bytes go.
 * `FitAddon.fit()` measures the box and works out how many columns and rows of characters fit. A **ResizeObserver** calls it whenever the pane changes size (window resize, gutter drag, switching to grid). xterm then fires `onResize`, which tells main, which tells the pty or the SSH server, so programs like `htop` redraw at the new size.
 * `termTheme()` reads the CSS variables with `getComputedStyle` so the terminal matches the fruit theme, and is re-applied when the theme changes.
-* When a session ends, the pane shows "[session ended — press any key to close]".
+* When a session ends, what happens depends on how (see `clean` in [§6](#ssh-sessions)):
+
+```js
+window.bp.onExit((id, clean) => {
+  const p = terms.get(id);
+  if (!p) return;
+  terms.delete(id);
+  p.ended = true; // saved commands skip it from now on
+  if (clean) return closePane(p); // you typed exit or logged out: the pane (and a tab left empty) goes too
+  unfull(p);
+  p.term.write('\r\n\x1b[2m[session ended — press any key to close]\x1b[0m');
+  p.term.onKey(() => closePane(p));
+});
+```
+
+  You ended it (`exit`, `logout`, Ctrl+D): `closePane` removes the pane like its × button would, and when it was the tab's last pane the tab goes with it. In a split only that pane closes. It ended in an error: the pane stays, with the error, and shows "[session ended — press any key to close]" so you can read it first.
 
 **Saved commands.** An SSH or local-terminal connection can carry named commands (`conn.commands`). Running one is just typing it for you:
 
@@ -2583,17 +2602,23 @@ async function openRemote(p, c) {
   ```
 
   The three numbers are the keysyms of left Control, left Alt and Delete. `sendKeyEvent(1, k)` presses a key and `sendKeyEvent(0, k)` lets it go, so the first loop holds all three down and the second releases them last-pressed-first (`toReversed()` gives a reversed copy and leaves the list alone), the way fingers do. Afterwards `focusPane(p)` gives the keyboard back to the remote screen, because clicking the menu or the button took it away. One rule, `canCtrlAltDel(p)`, decides whether the option is shown: the pane has a Guacamole client (`p.guac`, so never a terminal) and its session has not failed. The menu asks it when it opens. The full-screen button is set by `setFull` whenever the full-screen pane changes, and once more by `openRemote` if a pane gets its client after it went full screen; a pane that fails leaves full screen, so those are the only moments the answer can change. During the short "Connecting…" phase the option is already there, and Guacamole simply drops the keys until the session is up.
-* Signing out of Windows (or choosing Disconnect in its Start menu) closes the pane by itself. guacd ends every session with an *error* message, even a normal one, and attaches a status code. Code `0` means SUCCESS: guacd uses it when you logged off or disconnected yourself ("Manually logged off."). Anything else (server unreachable, idle timeout, another login took the session, the network dropped) keeps the pane open with the message, so you can see what happened.
+* Signing out of Windows (or choosing Disconnect in its Start menu) closes the pane by itself, and the tab with it when it was the tab's only pane. The trick is in what guacd does *not* send. When a session ends badly (server unreachable, idle timeout, another login took the session, an administrator logged you off) guacd first sends an `error` instruction with a status code, and only then hangs up. When it ends normally ("Manually logged off.", "Manually disconnected.") guacd 1.6 sends no error at all: it just hangs up (`guac_rdp_client_abort` in guacd's `error.c` sends one only when the status is not SUCCESS). So a session that was up and then disconnected without an error is one you ended yourself.
 
 ```js
 const fail = (msg) => { p.failed = true; unfull(p); status(p, msg, true); }; // the one way a remote session ends in error
+client.onstatechange = (s) => {
+  if (s === 3) { p.up = true; status(p, null); clip.onConnected(); } // CONNECTED
+  if (s === 5 && !p.closed && !p.failed) p.up ? closePane(p) : fail('Disconnected');
+};
 client.onerror = (e) => {
-  if (e.code === 0) return void (p.closed || closePane(p));
+  if (e.code === 0) return; // an older guacd reports a normal end as status 0 (SUCCESS): the DISCONNECTED state above closes the pane
   fail(`${c.host}: ${e.message || 'connection error'}`);
 };
 ```
 
-`fail` is shared with the state handler, which calls `fail('Disconnected')` when the connection drops without an error: either way the pane is marked failed, leaves full screen (`unfull`) and shows the message. `p.closed || closePane(p)` runs `closePane` only when the pane is not closed already (`||` stops at the first true value). `return void …` returns nothing, so the rest of the function is skipped.
+State `3` is CONNECTED and `5` is DISCONNECTED. `p.up` remembers that the session got as far as CONNECTED. A pane whose websocket never got there (the bridge was down, say) still shows "Disconnected" instead of vanishing. `onerror` runs *before* the client disconnects, so by the time state 5 arrives `p.failed` is already set for every ending with an error, and the pane keeps its message. `!p.closed` skips panes you closed yourself (their `dispose` disconnects too). `cond ? a : b` runs `a` if `cond` is true, else `b`. Older guacd versions did send a normal end as an error with status `0` (SUCCESS), so `onerror` ignores that one and lets state 5 close the pane: one way out, whichever guacd you have.
+
+One known limit, marked `shortcut:` in the code: if the local guacd itself crashes mid-session, guacamole-lite closes the websocket the same way as a normal end, so the pane closes quietly instead of saying "Disconnected".
 
 ### Errors you can see
 
@@ -2667,7 +2692,7 @@ export function shareClipboard(client, target, bp, mode) {
 ```js
   const clip = shareClipboard(client, p.body, window.bp, c.clipboard);
   client.onstatechange = (s) => {
-    if (s === 3) { status(p, null); clip.onConnected(); } // CONNECTED
+    if (s === 3) { p.up = true; status(p, null); clip.onConnected(); } // CONNECTED
 ```
 
 Each remote pane has its own `shareClipboard`, so with two desktops in a split, text goes to the one you click into.
