@@ -2119,7 +2119,7 @@ import { Terminal } from '../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 import Guacamole from '../node_modules/guacamole-common-js/dist/esm/guacamole-common.js';
 import { shareClipboard, clean } from './clipboard.js';
-import { FRUITS, ICONS, inFolder, parentOf, matches, sharingText, account, gatewayWho } from './shared.mjs';
+import { FRUITS, ICONS, inFolder, parentOf, matches, sharingText, account, gatewayWho, keysymsOf } from './shared.mjs';
 import { leaves, preset, kindOf, append, insert, map } from './layout.mjs';
 
 const $ = (s) => document.querySelector(s);
@@ -2597,12 +2597,21 @@ async function openRemote(p, c) {
   * the **tab**'s menu, since a tab with one session hides its pane header, so there is nothing else to right-click. With several remote desktops in the tab it lists one entry per desktop (`Send Ctrl+Alt+Del to <name>`);
   * the **connection**'s menu in the sidebar, when that connection has a desktop open (the current tab's first, else any tab's, the same way `runOn` picks a terminal). That tab is selected first, so you see the security screen come up.
 
+  All three menus build their rows with one helper, so they always offer the same things (Ctrl+Alt+Del and **Type clipboard**, below):
+
   ```js
-  const desks = t.panes.filter(canCtrlAltDel);
-  desks.map((p) => [desks.length > 1 ? `Send Ctrl+Alt+Del to ${p.title}` : 'Send Ctrl+Alt+Del', () => { selectTab(t); sendCtrlAltDel(p); }]),
+  const deskRows = (p, to = '', show = () => {}) => [
+    [`Send Ctrl+Alt+Del${to}`, () => { show(); sendCtrlAltDel(p); }],
+    [`Type clipboard${to}`, () => { show(); typeClipboard(p); }],
+  ];
   ```
 
-  `filter(canCtrlAltDel)` passes each pane to `canCtrlAltDel` and keeps those it says yes to. With no remote desktop the list is empty, and `tabMenu` already drops empty sections, so a terminal's tab menu looks the same as before. Every one of these calls `sendCtrlAltDel(p)`:
+  ```js
+  const desks = t.panes.filter(canCtrlAltDel);
+  desks.flatMap((p) => deskRows(p, desks.length > 1 ? ` to ${p.title}` : '', () => selectTab(t))),
+  ```
+
+  A menu row is a label plus the function to run. `to` adds " to <name>" when the menu lists several desktops, and `show` brings the desktop's tab forward first (the pane header doesn't need it, since its tab is already showing, so `show` defaults to a function that does nothing). `filter(canCtrlAltDel)` keeps the panes that rule says yes to; `flatMap` turns each into its two rows and joins them into one list. With no remote desktop the list is empty, and `tabMenu` already drops empty sections, so a terminal's tab menu looks the same as before. Ctrl+Alt+Del is sent by `sendCtrlAltDel(p)`:
 
   ```js
   const CTRL_ALT_DEL = [0xFFE3, 0xFFE9, 0xFFFF];
@@ -2614,6 +2623,28 @@ async function openRemote(p, c) {
   ```
 
   The three numbers are the keysyms of left Control, left Alt and Delete. `sendKeyEvent(1, k)` presses a key and `sendKeyEvent(0, k)` lets it go, so the first loop holds all three down and the second releases them last-pressed-first (`toReversed()` gives a reversed copy and leaves the list alone), the way fingers do. Afterwards `focusPane(p)` gives the keyboard back to the remote screen, because clicking the menu or the button took it away. One rule, `canCtrlAltDel(p)`, decides whether the option is shown: the pane has a Guacamole client (`p.guac`, so never a terminal) and its session has not failed. The menu asks it when it opens. The full-screen button is set by `setFull` whenever the full-screen pane changes, and once more by `openRemote` if a pane gets its client after it went full screen; a pane that fails leaves full screen, so those are the only moments the answer can change. During the short "Connecting…" phase the option is already there, and Guacamole simply drops the keys until the session is up.
+* **Type clipboard** types the text on your clipboard into the remote desktop as key presses. Use it where paste does not reach: the Windows sign-in screen, a UAC prompt, a console with no clipboard, or a connection whose clipboard sharing is switched off. Unlike clipboard sharing it never happens by itself. It only runs when you pick it, so it is offered whatever the connection's Clipboard choice is.
+
+  ```js
+  async function typeClipboard(p) {
+    const keys = keysymsOf(clean((await window.bp.clipboardRead()) || ''));
+    if (!keys.length) return toast('The clipboard has no text to type');
+    if (!canCtrlAltDel(p)) return; // the session ended while the clipboard was being read
+    for (const k of keys) { p.guac.sendKeyEvent(1, k); p.guac.sendKeyEvent(0, k); }
+    focusPane(p);
+  }
+  ```
+
+  `clean` (from `clipboard.js`) first removes control characters, the same as for a paste. `keysymsOf`, in `shared.mjs`, turns each character into the X11 **keysym** Guacamole sends for a key:
+
+  ```js
+  export const keysymsOf = (text) => [...text.replace(/\r\n?/g, '\n')].map((ch) => {
+    const c = ch.codePointAt(0);
+    return ch === '\n' ? 0xFF0D : ch === '\t' ? 0xFF09 : c < 0x100 ? c : 0x01000000 + c;
+  });
+  ```
+
+  Up to `U+00FF` (plain letters, digits, `é`) a keysym is simply the character's code point. Beyond that, X11 defines a keysym for every Unicode character as `0x01000000` plus its code point. Enter (`0xFF0D`) and Tab (`0xFF09`) have keysyms of their own. A Windows line end `\r\n` (or a lone `\r`) becomes one Enter. `[...text]` splits the string into characters, keeping an emoji whole where `text.split('')` would cut it in two. You never press Shift yourself: guacd knows that `A` needs Shift on the server's keyboard layout and adds it. Each key is pressed (`1`) and released (`0`), then the keyboard goes back to the desktop. The `canCtrlAltDel` check after the `await` is there because reading the clipboard is an IPC round trip, and the session might have ended meanwhile.
 * Signing out of Windows (or choosing Disconnect in its Start menu) closes the pane by itself, and the tab with it when it was the tab's only pane. The trick is in what guacd does *not* send. When a session ends badly (server unreachable, idle timeout, another login took the session, an administrator logged you off), guacd first sends an `error` instruction with a status code. When it ends normally ("Manually logged off.", "Manually disconnected."), guacd 1.6 sends no error at all (`guac_rdp_client_abort` in guacd's `error.c` sends one only when the status is not SUCCESS), only its usual `disconnect` instruction. Either instruction makes the Guacamole client disconnect, which moves it to state 5. So a session that was up and then reached state 5 without an error is one you ended yourself.
 
 ```js

@@ -2,7 +2,7 @@ import { Terminal } from '../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 import Guacamole from '../node_modules/guacamole-common-js/dist/esm/guacamole-common.js';
 import { shareClipboard, clean } from './clipboard.js';
-import { FRUITS, ICONS, inFolder, parentOf, matches, sharingText, account, gatewayWho } from './shared.mjs';
+import { FRUITS, ICONS, inFolder, parentOf, matches, sharingText, account, gatewayWho, keysymsOf } from './shared.mjs';
 import { leaves, preset, kindOf, append, insert, map } from './layout.mjs';
 
 const $ = (s) => document.querySelector(s);
@@ -231,7 +231,7 @@ function connMenu(e, c) {
   const cad = (x) => x.connId === c.id && canCtrlAltDel(x);
   const desk = current?.panes.find(cad) || allPanes().find(cad);
   menu(e, [
-    ...(desk ? [['Send Ctrl+Alt+Del', () => { selectTab(tabs.find((t) => t.panes.includes(desk))); sendCtrlAltDel(desk); }], '-'] : []),
+    ...(desk ? [...deskRows(desk, '', () => selectTab(tabs.find((t) => t.panes.includes(desk)))), '-'] : []),
     ['Connect in new tab', () => connect(c.id)],
     ['Connect in split', () => connect(c.id, true)],
     ...(c.protocol === 'ssh' || c.protocol === 'local' ? (c.commands || []).map((x) => [`Run: ${x.name}`, () => runOn(c.id, x.cmd)]) : []),
@@ -640,7 +640,7 @@ function tabMenu(e, t) {
   // A tab with one session has no pane header to right-click, so its remote desktops are offered here too.
   const desks = t.panes.filter(canCtrlAltDel);
   const sections = [
-    desks.map((p) => [desks.length > 1 ? `Send Ctrl+Alt+Del to ${p.title}` : 'Send Ctrl+Alt+Del', () => { selectTab(t); sendCtrlAltDel(p); }]),
+    desks.flatMap((p) => deskRows(p, desks.length > 1 ? ` to ${p.title}` : '', () => selectTab(t))),
     [
       ['Rename…', async () => { const n = await ask('Rename tab (empty = automatic)', t.name || ''); if (n !== null && tabs.includes(t)) { t.name = n; render(); } }],
       ['Reconnect', () => reconnect(t)],
@@ -774,7 +774,7 @@ function makePane(title, protocol) {
   head.ondragstart = (e) => e.dataTransfer.setData('bp/pane', p.id);
   head.oncontextmenu = (e) => {
     // What this kind of session offers of its own, then what every pane has.
-    const own = canCtrlAltDel(p) ? [['Send Ctrl+Alt+Del', () => sendCtrlAltDel(p)]]
+    const own = canCtrlAltDel(p) ? deskRows(p)
       : p.term && !p.ended ? cmdsOf(p.connId).map((x) => [`Run: ${x.name}`, () => { runCmd(p, x.cmd); focusPane(p); }]) : [];
     // Split right / down: another session of the same connection next to this one, inside this pane's space.
     const again = (p.connId === 'local' || view.connections.some((c) => c.id === p.connId)) && current.panes.length < MAX_PANES;
@@ -944,6 +944,20 @@ async function openRemote(p, c) {
 // It has to be sent this way: this computer's own system takes the real key combination before the app sees it.
 const CTRL_ALT_DEL = [0xFFE3, 0xFFE9, 0xFFFF];
 function canCtrlAltDel(p) { return !!p?.guac && !p.failed; } // a remote desktop whose session has not failed
+// What a remote desktop offers in a menu. `to` names it when a menu lists several; `show` brings its tab forward first.
+const deskRows = (p, to = '', show = () => {}) => [
+  [`Send Ctrl+Alt+Del${to}`, () => { show(); sendCtrlAltDel(p); }],
+  [`Type clipboard${to}`, () => { show(); typeClipboard(p); }],
+];
+// The clipboard's text typed on a remote desktop as key presses, for where paste does not reach:
+// the Windows sign-in screen, a UAC prompt, a console with no clipboard.
+async function typeClipboard(p) {
+  const keys = keysymsOf(clean((await window.bp.clipboardRead()) || ''));
+  if (!keys.length) return toast('The clipboard has no text to type');
+  if (!canCtrlAltDel(p)) return; // the session ended while the clipboard was being read
+  for (const k of keys) { p.guac.sendKeyEvent(1, k); p.guac.sendKeyEvent(0, k); }
+  focusPane(p);
+}
 function sendCtrlAltDel(p) {
   for (const k of CTRL_ALT_DEL) p.guac.sendKeyEvent(1, k);
   for (const k of CTRL_ALT_DEL.toReversed()) p.guac.sendKeyEvent(0, k);
