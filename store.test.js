@@ -415,3 +415,11 @@ test("a gateway's saved password stays with that gateway and account", () => {
   }
   assert.strictEqual(store.upsert(d, { name: 'copy', protocol: 'rdp', gatewayHost: 'gw.evil', gatewayPassword: 'NEW', copyPasswordFrom: 'a' }).gatewayPassword, 'NEW');
 });
+
+test('keysymsOf: Latin-1 as itself, other characters as Unicode keysyms, one Enter per line end', async () => {
+  const { keysymsOf } = await import('./renderer/shared.mjs');
+  assert.deepStrictEqual(keysymsOf('aZ é'), [0x61, 0x5A, 0x20, 0xE9]);
+  assert.deepStrictEqual(keysymsOf('€😀'), [0x010020AC, 0x0101F600]); // a character outside the BMP is one key, not two halves
+  assert.deepStrictEqual(keysymsOf('a\r\nb\rc\nd\te'), [0x61, 0xFF0D, 0x62, 0xFF0D, 0x63, 0xFF0D, 0x64, 0xFF09, 0x65]);
+  assert.deepStrictEqual(keysymsOf(''), []);
+});

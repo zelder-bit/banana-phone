@@ -195,7 +195,7 @@ It says nothing about whether the code works.
 - Leaving full screen when the window manager takes the window out of full screen: not tested at all.
 - Leaving full screen when you switch to another tab: not tested at all.
 - A remote-desktop pane in full screen: not tested at all. This includes its Ctrl+Alt+Del button; the test only checks that a terminal does not get one. The shared-folder label under the banana is tested only with a label the test puts on a terminal's header, not with a real shared session, and not for a pane that goes full screen while still connecting.
-- Send Ctrl+Alt+Del in a remote desktop's pane menu, the keys it sends, and that Windows shows its security screen: not tested at all (the pane-menu step only checks that a terminal's menu does not offer it).
+- Send Ctrl+Alt+Del and Type clipboard in a remote desktop's pane, tab and sidebar menus, the keys they send, and what Windows does with them: not tested at all (the saved-commands step only checks that a terminal's pane, tab and sidebar menus do not offer them). The character-to-keysym rule behind Type clipboard, `keysymsOf`, has a unit test in `store.test.js`.
 - That the real window goes full screen (not just the pane covering the page): not tested at all.
 
 ### Look and window
