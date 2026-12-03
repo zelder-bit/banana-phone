@@ -1009,6 +1009,7 @@ function ensureBridge() {
       { crypt: { cypher: 'AES-256-CBC', key }, log: { level: 'ERRORS' }, maxInactivityTime: 0 },
     );
     server.webSocketServer.on('listening', () => resolve(server.webSocketServer.address().port));
+    server.on('open', (c) => c.guacdClient.guacdConnection.setNoDelay(true));
   });
   return bridge;
 }
@@ -1018,6 +1019,7 @@ function ensureBridge() {
 * `maxInactivityTime: 0` turns off guacamole-lite's idle disconnect, so an RDP session you are only watching does not get dropped.
 * There is one bridge for everything. Which guacd a session reaches is not decided by a port the page could choose but by the session's token (next section): normally the guacd on port 4822, and for a shared folder the guacd that holds that folder.
 * `verifyClient` is a hook of the websocket library: it is asked before a connection is accepted. It is how a token is made to work only once (also next section).
+* **`setNoDelay(true)`** turns off **Nagle's algorithm** on guacamole-lite's connection to guacd. By default TCP holds back a small message until the other side has acknowledged the previous one, so it can bundle several into one packet. The other side, guacd, delays its acknowledgements until it has something of its own to send (or up to 40 ms). So each mouse move, a few dozen bytes, waited behind the last one. Measured with traffic shaped like a session's, that was 8 ms typical and up to 40 ms worst case, against well under 1 ms with Nagle off. guacamole-lite opens the socket itself and never turns it off, so the bridge does it when guacamole-lite reports a connection as `'open'` (after guacd's handshake). The websocket side needs nothing: the `ws` library already turns Nagle off on its sockets. A shared folder's session connects to guacd through a unix socket, where the call does nothing, and then through `nc` inside its container (below), which leaves Nagle on, and nothing small fixes that; those sessions keep a few ms more.
 
 ### Tokens: how credentials reach guacd without passing through the page
 
@@ -2573,7 +2575,8 @@ async function openRemote(p, c) {
   p.body.append(wrap);
   …
   const mouse = new Guacamole.Mouse(display.getElement());
-  mouse.onEach(['mousedown', 'mouseup', 'mousemove'], (e) => { client.sendMouseState(e.state, true); });
+  display.oncursor = (canvas, x, y) => mouse.setCursor(canvas, x, y);
+  mouse.onEach(['mousedown', 'mouseup', 'mousemove'], (e) => { display.showCursor(false); client.sendMouseState(e.state, true); });
   const kb = new Guacamole.Keyboard(p.body);
   kb.onkeydown = (k) => { client.sendKeyEvent(1, k); return false; };
   kb.onkeyup = (k) => client.sendKeyEvent(0, k);
@@ -2588,6 +2591,7 @@ async function openRemote(p, c) {
 * `shared.folders` is the list of folders main mounted for this session, if any; it is an object so that more can be said about a share later without changing its shape again ([§8](#shared-folders-which-folders-and-who-agrees)); `sharingText` (from `shared.mjs`) puts it into words. The label counts the folders and says how many the server can change; its tooltip is the toast's text, with every path. `[notice, sharing].filter(Boolean).join(' · ')` joins whichever of the two messages exist; `.after(…)` puts the label right behind the pane's title. A pane alone in its tab normally has no header; the `sharing` class keeps it (one CSS rule), so the label is there for as long as the folder is reachable.
 * `display.getElement()` is a `<div>` containing layered `<canvas>` elements that guacd's drawing instructions paint on.
 * `Guacamole.Mouse` turns browser mouse events into remote mouse events; the `true` in `sendMouseState(state, true)` corrects for the display's scaling.
+* **The pointer is this computer's own cursor.** Windows tells guacd what its cursor looks like, and guacd passes the image on in a `cursor` instruction. Left alone, Guacamole draws that image on a layer of the display and moves the layer on every mouse event. But a page element only moves when the page next paints, a frame or more (16–50 ms) behind your hand, and that is what made the mouse feel slightly late next to Remmina. `display.oncursor` is called with each new cursor image (a `canvas`) and its hotspot (`x`, `y`: the pixel that does the clicking). `mouse.setCursor` turns it into a CSS `cursor: url(…)` on the display element, and the operating system then draws it at the speed of the real mouse. `display.showCursor(false)` hides the drawn copy, and it is repeated on every mouse event because guacd's `mouse` instruction switches the drawn one back on. (`setCursor` can answer `false` in a browser that has no CSS cursors; Electron's Chromium always has them, so the app does not keep a fallback.) The CSS rule `.remote > div { cursor: none; }` stays: it hides the arrow until the first cursor image arrives, and the inline style that `setCursor` writes overrides it. One difference: when the desktop is scaled down to fit a small pane, this cursor stays at its full size instead of shrinking with the picture. A known limit: Chromium ignores a CSS cursor image larger than 128 px on a side and shows the plain arrow instead. Windows' normal cursors are far smaller, but an extra-large accessibility pointer on a HiDPI screen could hit it (not reproduced).
 * `Guacamole.Keyboard(p.body)` listens **only on that pane**, so with four desktops in a grid your typing goes only to the one you clicked. It sends X11 "keysyms", which handle keyboard layouts and modifier keys properly. `return false` stops the browser acting on the key itself (e.g. Ctrl+W would otherwise not reach Windows).
 * A ResizeObserver scales the display to fit the pane straight away, then (after the pane has been still for 300 ms, a **debounce**) calls `client.sendSize(w, h)` to ask the remote desktop for the new resolution.
 * `client.onstatechange` and `client.onerror` drive the status overlay: it disappears when connected (state 3) and shows the error message, for example "Connection failed (server unreachable?)", if guacd cannot reach the host.

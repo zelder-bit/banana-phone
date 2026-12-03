@@ -935,7 +935,11 @@ async function openRemote(p, c) {
   };
 
   const mouse = new Guacamole.Mouse(display.getElement());
-  mouse.onEach(['mousedown', 'mouseup', 'mousemove'], (e) => { client.sendMouseState(e.state, true); });
+  // The pointer is this computer's own cursor wearing the remote cursor's image, so it moves with your hand.
+  // Guacamole's drawn cursor only moves on the page's next paint, a frame or more behind.
+  display.oncursor = (canvas, x, y) => mouse.setCursor(canvas, x, y);
+  // Hidden again on every event: guacd's `mouse` instruction turns the drawn cursor back on.
+  mouse.onEach(['mousedown', 'mouseup', 'mousemove'], (e) => { display.showCursor(false); client.sendMouseState(e.state, true); });
   // Keyboard only reaches this pane while it has focus, so splits never share keystrokes.
   const kb = new Guacamole.Keyboard(p.body);
   kb.onkeydown = (k) => { client.sendKeyEvent(1, k); return false; };
