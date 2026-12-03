@@ -96,7 +96,8 @@ banana-phone/
 └── renderer/           everything the window shows
     ├── index.html      layout and dialogs
     ├── fruit.css       theme (light "orchard" and dark "night grove")
-    ├── app.js          all interface behaviour
+    ├── app.js          all interface behaviour, except remote desktops
+    ├── remote.js       remote desktop panes (RDP, VNC through Guacamole) and their menu actions
     ├── clipboard.js    copy/paste between this computer and remote desktops
     ├── shared.mjs      pure helpers both sides use: fruit list, folder paths, search rule, clipboard words, gateway port
     ├── layout.mjs      the split tree: how a tab's panes are arranged (pure logic)
@@ -116,8 +117,10 @@ electron .  ──▶ main.js ──require──▶ store.js ──require─�
                            └─ loads renderer/index.html
                                      ├─ <link> fruit.css, xterm.css
                                      └─ <script type="module"> app.js
-                                              └─ import xterm, addon-fit, guacamole-common-js,
-                                                        clipboard.js, shared.mjs, layout.mjs
+                                              └─ import xterm, addon-fit, clipboard.js,
+                                                        shared.mjs, layout.mjs, remote.js
+                                                                                  └─ import guacamole-common-js,
+                                                                                            clipboard.js, shared.mjs
 ```
 
 `shared.mjs` is the one file both sides load. It holds small pure helpers, `FRUITS` (the fruit pictures), `ICONS` (what a folder icon may be: `crate` plus `FRUITS`), `inFolder` and `parentOf` (the folder-path rules), `account` (which server and account a saved password is for), `matches` (the search rule), `clipboardWord` and `clipboardWays` (what a connection's clipboard choice allows, which `guacd.js` loads too) and `sharingText` (what the page says when a session shares a folder, [§8](#shared-folders-which-folders-and-who-agrees)), so there is one copy of each instead of one in the store and another in the page that could quietly drift apart. The page imports it as an ES module; `store.js` loads it with plain `require()`, which recent Node and Electron allow for an ES module with no top-level `await`.
@@ -2119,9 +2122,9 @@ The left of the top bar holds two pictures instead of the app's name:
 ```js
 import { Terminal } from '../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
-import Guacamole from '../node_modules/guacamole-common-js/dist/esm/guacamole-common.js';
-import { shareClipboard, clean } from './clipboard.js';
-import { FRUITS, ICONS, inFolder, parentOf, matches, sharingText, account, gatewayWho, keysymsOf } from './shared.mjs';
+import { clean } from './clipboard.js';
+import { FRUITS, ICONS, inFolder, parentOf, matches, account, gatewayWho } from './shared.mjs';
+import { isDesk, remoteDesktops } from './remote.js';
 import { leaves, preset, kindOf, append, insert, map } from './layout.mjs';
 
 const $ = (s) => document.querySelector(s);
@@ -2132,9 +2135,10 @@ const el = (tag, props = {}, ...kids) => {
 };
 ```
 
-* `import { Terminal } from '…'` is ES-module syntax: take the export named `Terminal`. `import Guacamole from '…'` takes the module's **default** export.
+* `import { Terminal } from '…'` is ES-module syntax: take the export named `Terminal`. Without braces, as in `remote.js`'s `import Guacamole from '…'`, it takes the module's **default** export.
 * There is no bundler (webpack, vite…). The page imports the libraries' ready-made ES-module files straight from `node_modules`, which keeps the build to zero steps.
 * `./shared.mjs` is the helper file `store.js` also loads (see [§2](#2-the-files-and-how-they-fit-together)), so the page and the store agree on folder paths, search and the fruit list by construction.
+* `./remote.js` holds the remote desktop panes (see [Remote desktop panes](#remote-desktop-panes-guacamole)).
 * `./layout.mjs` holds the split tree: the arrangement of a tab's panes (see [Tabs and panes](#tabs-and-panes-the-data-model)).
 * `$` is a short alias for `document.querySelector`.
 * `el('div', { className: 'pane' }, child1, child2)` creates an element, copies properties onto it, and appends children. `...kids` is a **rest parameter**: it collects all remaining arguments into an array.
@@ -2553,25 +2557,34 @@ In the edit dialog, the **Saved commands** box (class `term-only`, hidden for RD
 
 ### Remote desktop panes (Guacamole)
 
+Remote desktops live in their own file, `renderer/remote.js`, so `app.js` stays a size you can read. The code needs a few things that belong to the page (making elements, the status message, toasts, closing a pane, leaving full screen, bringing a pane forward). It doesn't reach into `app.js` for them. `app.js` hands them over once, by name:
+
+```js
+const { openRemote, deskRows, sendCtrlAltDel } = remoteDesktops({ el, status, toast, closePane, unfull, showPane, gotClient: (p) => p === fsPane && fsControls() });
+```
+
+`remoteDesktops(app)` is a **factory**: a function that builds the remote-desktop functions around the `app` object it is given and returns them. Inside `remote.js`, those page helpers are called as `app.status(…)`, `app.toast(…)` and so on, so you can see at a glance which calls go back to the page. Passing them in, instead of `remote.js` importing from `app.js`, keeps the dependency one-way: `app.js` uses `remote.js`, never the other way round. `gotClient(p)` hands one decision back to the page, because full screen is the page's business: once a pane has its Guacamole client, the page checks whether that pane is the full-screen one and, if so, shows Ctrl+Alt+Del and the shared-folder label under the banana. `isDesk` needs nothing from the page, so it is a plain `export`.
+
+
 ```js
 async function openRemote(p, c) {
-  status(p, `Connecting to ${c.host}…`);
+  app.status(p, `Connecting to ${c.host}…`);
   const { url, notice, shared } = await window.bp.open(c.id);
   // What this session can reach on this computer is said out loud and stays on the pane's header.
   const folders = shared?.folders;
   const sharing = folders && sharingText(folders, c.host);
-  if (notice || sharing) toast([notice, sharing].filter(Boolean).join(' · '), 12000); // long enough to compare the fingerprint
+  if (notice || sharing) app.toast([notice, sharing].filter(Boolean).join(' · '), 12000); // long enough to compare the fingerprint
   if (sharing) {
     p.root.classList.add('sharing'); // keeps the header, and so the label, even when the pane has the tab to itself
     const writable = folders.filter((s) => s.writable).length;
     const label = `${folders.length > 1 ? `${folders.length} shared folders` : 'shared folder'}: ${writable === folders.length ? 'writable' : writable ? `${writable} writable` : 'read-only'}`;
-    p.root.querySelector('.pane-head .t').after(el('span', { className: 'shared', textContent: label, title: sharing }));
+    p.root.querySelector('.pane-head .t').after(app.el('span', { className: 'shared', textContent: label, title: sharing }));
   }
   if (p.closed) return; // pane closed while guacd was starting
   const [base, query] = url.split('?');
   const client = new Guacamole.Client(new Guacamole.WebSocketTunnel(base));
   const display = client.getDisplay();
-  const wrap = el('div', { className: 'remote' }, display.getElement());
+  const wrap = app.el('div', { className: 'remote' }, display.getElement());
   p.body.append(wrap);
   …
   const mouse = new Guacamole.Mouse(display.getElement());
@@ -2622,7 +2635,7 @@ async function openRemote(p, c) {
   function sendCtrlAltDel(p) {
     for (const k of CTRL_ALT_DEL) p.guac.sendKeyEvent(1, k);
     for (const k of CTRL_ALT_DEL.toReversed()) p.guac.sendKeyEvent(0, k);
-    showPane(p); // the click took the keyboard away from the remote screen
+    app.showPane(p); // the click took the keyboard away from the remote screen
   }
   ```
 
@@ -2632,11 +2645,11 @@ async function openRemote(p, c) {
   ```js
   async function typeClipboard(p) {
     const text = clean((await window.bp.clipboardRead()) || '');
-    if (!text) return toast('The clipboard has no text to type');
-    if (text.length > 2000) return toast('The clipboard is too long to type (over 2000 characters)');
+    if (!text) return app.toast('The clipboard has no text to type');
+    if (text.length > 2000) return app.toast('The clipboard is too long to type (over 2000 characters)');
     if (!isDesk(p)) return; // the session ended while the clipboard was being read
     for (const k of keysymsOf(text)) { p.guac.sendKeyEvent(1, k); p.guac.sendKeyEvent(0, k); }
-    showPane(p);
+    app.showPane(p);
   }
   ```
 
@@ -2653,10 +2666,10 @@ async function openRemote(p, c) {
 * Signing out of Windows (or choosing Disconnect in its Start menu) closes the pane by itself, and the tab with it when it was the tab's only pane. The trick is in what guacd does *not* send. When a session ends badly (server unreachable, idle timeout, another login took the session, an administrator logged you off), guacd first sends an `error` instruction with a status code. When it ends normally ("Manually logged off.", "Manually disconnected."), guacd 1.6 sends no error at all (`guac_rdp_client_abort` in guacd's `error.c` sends one only when the status is not SUCCESS), only its usual `disconnect` instruction. Either instruction makes the Guacamole client disconnect, which moves it to state 5. So a session that was up and then reached state 5 without an error is one you ended yourself.
 
 ```js
-const fail = (msg) => { p.failed = true; unfull(p); status(p, msg, true); }; // the one way a remote session ends in error
+const fail = (msg) => { p.failed = true; app.unfull(p); app.status(p, msg, true); }; // the one way a remote session ends in error
 client.onstatechange = (s) => {
-  if (s === 3) { p.up = true; status(p, null); clip.onConnected(); } // CONNECTED
-  if (s === 5 && !p.closed && !p.failed) p.up ? closePane(p) : fail('Disconnected');
+  if (s === 3) { p.up = true; app.status(p, null); clip.onConnected(); } // CONNECTED
+  if (s === 5 && !p.closed && !p.failed) p.up ? app.closePane(p) : fail('Disconnected');
 };
 client.onerror = (e) => {
   if (e.code === 0) return; // an older guacd reports a normal end as status 0 (SUCCESS): the DISCONNECTED state above closes the pane
@@ -2735,12 +2748,12 @@ export function shareClipboard(client, target, bp, mode) {
 * **Local → remote.** There is no event for "the system clipboard changed", so the pane pushes your clipboard to the remote side whenever it **gains focus**: when you click into it, and also when you come back to the window from another app (the focused element receives `focus` again). Paste on the remote desktop then pastes what you copied locally. `createClipboardStream` opens the outgoing stream and `StringWriter` sends the text.
 * `received` guards a small race. Reading the clipboard is an IPC round trip; if a remote copy lands while `push` is waiting for it, the text `push` read is already out of date, so it gives up instead of overwriting the remote side with it. The counter changing across the `await` is how it notices.
 * `last` stops ping-pong: text that just arrived from the remote side is not sent straight back to it, and focusing the same pane twice does not resend the same text.
-* `connected` holds pushes until the session is up; Guacamole drops data sent before then. `app.js` calls `onConnected()` from its state handler:
+* `connected` holds pushes until the session is up; Guacamole drops data sent before then. `remote.js` calls `onConnected()` from its state handler:
 
 ```js
   const clip = shareClipboard(client, p.body, window.bp, c.clipboard);
   client.onstatechange = (s) => {
-    if (s === 3) { p.up = true; status(p, null); clip.onConnected(); } // CONNECTED
+    if (s === 3) { p.up = true; app.status(p, null); clip.onConnected(); } // CONNECTED
 ```
 
 Each remote pane has its own `shareClipboard`, so with two desktops in a split, text goes to the one you click into.
