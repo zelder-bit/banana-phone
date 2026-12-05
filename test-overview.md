@@ -63,6 +63,7 @@ These test the pieces of `guacd.js` that do not need Docker. The RDP tests use a
 | RDP settings: pinned certificate, and the admin (console) session only when asked | guacd is told to accept only the pinned certificate and the security the server chose, uses port 3389 by default, and joins the admin (console) session only when you ticked it, never for VNC. |
 | the bridge drops the page's requests for files, however they are cut up, and passes the rest | The page cannot ask guacd for the files in a shared folder or their names: those requests are removed between the page and guacd, also when split across messages, while keys, mouse and clipboard pass unchanged. Checked through the real bridge with a stand-in guacd. |
 | resolveHost looks names up with the system resolver (including /etc/hosts) | Host names are looked up the way the rest of the system does (so `/etc/hosts` entries work for RDP and VNC), and an unknown name gives a clear error. |
+| a character whose bytes guacd sends in two pieces reaches the page whole | Text from the remote desktop (clipboard, file names) with characters like "é" or "€" arrives intact even when guacd's bytes for one character are split across two network reads. Checked with a stand-in guacd that sends the halves 50 ms apart. |
 
 ## UI end-to-end suite (`scripts/ui.e2e.js`, 1 test, 20 steps)
 
