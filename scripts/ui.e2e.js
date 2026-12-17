@@ -87,6 +87,7 @@ async function connect(proc, cleanup) {
     ws.send(JSON.stringify({ id, method, params }));
   });
   await call('Emulation.setFocusEmulationEnabled', { enabled: true }); // behave as if the window has focus
+  await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] }); // slide, whatever this computer is set to
   const app = {
     async eval(expr) {
       const r = await call('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
@@ -437,8 +438,13 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     await app.waitFor(`${count('.tab')} === ${tabs + 2} && ${crateTabs} === 3 && ${chip}.ariaExpanded === 'true'`);
     const onTab = await app.eval(`document.querySelector('.tab.active').dataset.key`);
 
-    await app.click('.tab-group[title="Crate"]');
-    await app.waitFor(`${count('.tab-ghosts .tab')} === 2`); // the two hidden tabs slide into the one left
+    // The two hidden tabs slide into the one left, ending where it is. Checked straight after the click, with the
+    // slides skipped to their end: they last only 0.2 s.
+    assert.strictEqual(await app.eval(`(() => { ${chip}.click();
+      const ghosts = [...document.querySelectorAll('.tab-ghosts .tab')];
+      for (const a of [...ghosts, ...document.querySelectorAll('#tabs > *')].flatMap((n) => n.getAnimations())) a.finish();
+      const mid = (n) => { const r = n.getBoundingClientRect(); return r.left + r.width / 2; };
+      return ghosts.map((n) => Math.abs(mid(n) - mid(${chip}.nextElementSibling)) < 2).join(); })()`), 'true,true');
     await app.waitFor(`${crateTabs} === 1 && ${chip}.ariaExpanded === 'false' && ${chip}.dataset.more === '2' && ${chip}.textContent === 'Crate'`);
     assert.strictEqual(await app.eval(`document.querySelector('.tab.active').dataset.key`), onTab, 'the tab you are on stays in view');
     await app.waitFor(`${count('.tab-ghosts')} === 0`);

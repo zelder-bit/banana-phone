@@ -2372,10 +2372,10 @@ Sorting the real `tabs` array (not just the picture) keeps Ctrl+Tab going left t
 ```
 
 ```js
-    return [chip, ...(shut && chip ? [standIn(list)] : list).map(tabEl)].filter(Boolean);
+    const shown = shutGroups.has(g) ? [standIn(list)] : list;
 ```
 
-`Map.groupBy` puts each tab in a list under its group's key, in the order it meets them, and `tabs` is already sorted, so the map's lists come out in strip order. The one tab that stays is the **stand-in**, the tab in the group that was picked last. `selectTab` stamps every tab it shows with a rising number (`t.picked`), and `standIn` keeps the highest:
+`Map.groupBy` puts each tab in a list under its group's key, in the order it meets them, and `tabs` is already sorted, so the map's lists come out in strip order. A group that is drawn open, because it has no chip or fewer than two tabs, is dropped from `shutGroups` right there. Otherwise a group cut down to one tab would quietly fold up again when a second one joins, without your having collapsed it. The tabs left out go into `hidden`, so that **Close tabs to the right** in the tab menu closes only the tabs you can see to the right. The one tab that stays is the **stand-in**, the tab in the group that was picked last. `selectTab` stamps every tab it shows with a rising number (`t.picked`), and `standIn` keeps the highest:
 
 ```js
 const standIn = (list) => list.reduce((a, b) => ((b.picked || 0) > (a.picked || 0) ? b : a));
@@ -2386,10 +2386,10 @@ So the tab you are on never disappears. Ctrl+Tab still walks through every tab i
 **The slide.** `render()` replaces every element in the strip, so a CSS `transition` has nothing to run on: the element that would move is a brand new one. `foldGroups` uses the **FLIP** trick instead (First, Last, Invert, Play). It notes where each element is (every chip and tab carries `data-key`), calls `render()`, and then starts each new element *from the old position* with the Web Animations API (`element.animate(frames, options)`) and lets it slide to where it now is:
 
 ```js
-    const dx = from.left - n.getBoundingClientRect().left;
+    const dx = from.left - is.get(n.dataset.key).left;
 ```
 
-A tab that just came back has no old position of its own, so it starts at its group's stand-in, faded out, and slides out of it. A tab that was just hidden has no new element to animate at all. Its old element is still in memory, so it goes into a `.tab-ghosts` layer at its old position and slides into the stand-in while fading out. The layer sits under the strip, so the ghosts go out of sight behind the stand-in. Each ghost starts 20 ms after the one before (`STAGGER`), so they visibly pile up. `getBoundingClientRect()` includes a running animation's transform, so a second click halfway through measures where things are *now*, cancels the old animations and slides on from there. With the system's reduced-motion setting on, `foldGroups` just redraws.
+A tab that just came back has no old position of its own, so it starts at its group's stand-in, faded out, and slides out of it. A tab that was just hidden has no new element to animate at all. Its old element is still in memory, so it goes into a `.tab-ghosts` layer at its old position and slides into the stand-in while fading out. The layer sits under the strip, so the ghosts go out of sight behind the stand-in. Each ghost starts 20 ms after the one before it that is going into the same tab (`STAGGER`), so they visibly pile up. All the new positions are measured before any slide starts, because a started slide already moves its element back to where it was. The chip took the keyboard when it was clicked, and `render()` dropped it, so `foldGroups` gives it back to the session you are on. `getBoundingClientRect()` includes a running animation's transform, so a second click halfway through measures where things are *now*, cancels the old animations and slides on from there. With the system's reduced-motion setting on, `foldGroups` just redraws.
 
 How the user's actions map onto it:
 
