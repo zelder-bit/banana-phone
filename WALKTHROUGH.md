@@ -2365,6 +2365,32 @@ const treeOrder = (parent = '') => kidsOf(parent).flatMap((f) => [f, ...treeOrde
 
 Sorting the real `tabs` array (not just the picture) keeps Ctrl+Tab going left to right through what you see. Where a new group starts, a small `.tab-group` chip with the folder's icon and name goes in front of its first tab. Tabs with no folder get a **No folder** chip, but only when other groups are open too, so a few plain terminals don't get a label they don't need. Because the folder is looked up each time, moving a connection to another folder moves its open tab too, and `refresh()` calls `render()` so that happens straight away. You can still split sessions from different folders into one tab; it just moves to the **Mixed** group.
 
+**Collapsing a group.** With many sessions open the strip gets long, so a group's chip folds it up. The chip is a `<button>`; when its group has two or more tabs it gets the class `folds` (a ▾ caret, drawn by CSS like the sidebar's) and a click handler. `shutGroups` holds the groups you collapsed. It is a plain `Set` that is never saved, because open tabs don't outlive the app either. `render()` draws a group as its chip and its tabs, but a collapsed group gets only one tab:
+
+```js
+  const groups = Map.groupBy(tabs, groupOf); // keeps the sorted order, group by group
+```
+
+```js
+    const shown = shutGroups.has(g) ? [standIn(list)] : list;
+```
+
+`Map.groupBy` puts each tab in a list under its group's key, in the order it meets them, and `tabs` is already sorted, so the map's lists come out in strip order. A group that is drawn open, because it has no chip or fewer than two tabs, is dropped from `shutGroups` right there. Otherwise a group cut down to one tab would quietly fold up again when a second one joins, without your having collapsed it. The tabs left out go into `hidden`, so that **Close tabs to the right** in the tab menu leaves alone the hidden tabs folded into the tab you right-clicked; a collapsed group further right is closed whole. A session given its own tab (⇱, **Tab all**) opens its group, so the new tab shows up instead of folding away. The one tab that stays is the **stand-in**, the tab in the group that was picked last. `selectTab` stamps every tab it shows with a rising number (`t.picked`), and `standIn` keeps the highest:
+
+```js
+const standIn = (list) => list.reduce((a, b) => ((b.picked || 0) > (a.picked || 0) ? b : a));
+```
+
+So the tab you are on never disappears. Ctrl+Tab still walks through every tab in `tabs`, hidden ones too, and when it lands on a hidden tab, that tab is now the one picked last and becomes the stand-in. A new session in a collapsed group works the same way. The chip's `data-more` attribute holds how many tabs are hidden, and CSS draws it as an orange `+N` badge with `content: '+' attr(data-more)`. It is drawn by CSS and not added as text so that the chip's `textContent` stays the folder's name. Right-clicking a chip offers **Collapse other groups**, **Expand all groups** and **Close all tabs in group**. Moving a folder in the sidebar renames the collapsed groups inside it, the same way it carries `openFolders`.
+
+**The slide.** `render()` replaces every element in the strip, so a CSS `transition` has nothing to run on: the element that would move is a brand new one. `foldGroups` uses the **FLIP** trick instead (First, Last, Invert, Play). It notes where each element is (every chip and tab carries `data-key`), calls `render()`, and then starts each new element *from the old position* with the Web Animations API (`element.animate(frames, options)`) and lets it slide to where it now is:
+
+```js
+    const dx = from.left - is.get(n.dataset.key).left;
+```
+
+A tab that just came back has no old position of its own, so it starts at its group's stand-in, faded out, and slides out of it. A tab that was just hidden has no new element to animate at all. Its old element is still in memory, so it goes into a `.tab-ghosts` layer at its old position and slides into the stand-in while fading out. The layer sits under the strip, so the ghosts go out of sight behind the stand-in. Each ghost starts 20 ms after the one before it that is going into the same tab (`STAGGER`), so they visibly pile up. All the new positions are measured before any slide starts, because a started slide already moves its element back to where it was. The chip took the keyboard when it was clicked, and `render()` dropped it, so `foldGroups` gives it back to the session you are on. `getBoundingClientRect()` includes a running animation's transform, so a second click halfway through measures where things are *now*, cancels the old animations and slides on from there. With the system's reduced-motion setting on, `foldGroups` just redraws.
+
 How the user's actions map onto it:
 
 | Action | What the code does |
