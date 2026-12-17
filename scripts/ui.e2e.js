@@ -428,6 +428,46 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     await app.waitFor(`[...document.querySelectorAll('.tab-group')].map((c) => c.title).join() === 'Box/Late,Crate,Local terminals and connections outside any folder,Sessions from different folders'`);
   });
 
+  await t.test('a group collapses into the tab you are on, and slides back out', async () => {
+    const crate = `[...document.querySelectorAll('#tree .conn')].find((n) => n.textContent.startsWith('in-crate'))`;
+    const chip = `document.querySelector('.tab-group[title="Crate"]')`;
+    const crateTabs = `(() => { const all = [...document.querySelectorAll('#tabs > *')]; const i = all.indexOf(${chip}); let n = 0; for (const x of all.slice(i + 1)) { if (!x.classList.contains('tab')) break; n++; } return n; })()`;
+    const tabs = await app.eval(count('.tab'));
+    for (let i = 0; i < 2; i++) await app.eval(`${crate}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    await app.waitFor(`${count('.tab')} === ${tabs + 2} && ${crateTabs} === 3 && ${chip}.ariaExpanded === 'true'`);
+    const onTab = await app.eval(`document.querySelector('.tab.active').dataset.key`);
+
+    await app.click('.tab-group[title="Crate"]');
+    await app.waitFor(`${count('.tab-ghosts .tab')} === 2`); // the two hidden tabs slide into the one left
+    await app.waitFor(`${crateTabs} === 1 && ${chip}.ariaExpanded === 'false' && ${chip}.dataset.more === '2' && ${chip}.textContent === 'Crate'`);
+    assert.strictEqual(await app.eval(`document.querySelector('.tab.active').dataset.key`), onTab, 'the tab you are on stays in view');
+    await app.waitFor(`${count('.tab-ghosts')} === 0`);
+
+    // Ctrl+Tab still reaches the hidden tabs: from the tab in front of the group, the next is the group's first.
+    await app.eval(`${chip}.previousElementSibling.click()`);
+    await app.eval(`dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', ctrlKey: true, bubbles: true }))`);
+    await app.waitFor(`${crateTabs} === 1 && document.querySelector('.tab.active') === ${chip}.nextElementSibling && document.querySelector('.tab.active').dataset.key !== '${onTab}'`);
+
+    // A new session of the group keeps it collapsed, and is the tab it shows.
+    await app.eval(`${crate}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    await app.waitFor(`${crateTabs} === 1 && ${chip}.dataset.more === '3' && document.querySelector('.tab.active') === ${chip}.nextElementSibling`);
+
+    await app.click('.tab-group[title="Crate"]');
+    await app.waitFor(`${crateTabs} === 4 && ${chip}.ariaExpanded === 'true' && !('more' in ${chip}.dataset)`);
+    await app.waitFor(`!document.querySelector('#tabs').getAnimations({ subtree: true }).length`); // slid out and settled
+
+    // The chip's menu: collapse the other groups that can (the No folder one has two tabs by now), expand them, close this one.
+    const chipMenu = (item) => app.eval(`(() => { ${chip}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
+      const items = [...document.querySelectorAll('#menu button')]; ${item ? `items.find((b) => b.textContent === '${item}').click();` : ''} return items.map((b) => b.textContent).join(); })()`);
+    assert.strictEqual(await chipMenu(), 'Collapse group,Collapse other groups,Close all 4 tabs in group');
+    await chipMenu('Collapse other groups');
+    await app.waitFor(`${crateTabs} === 4 && ${count('.tab-group[aria-expanded="false"]')} === 1`);
+    await chipMenu('Expand all groups');
+    await app.waitFor(`${count('.tab-group[aria-expanded="false"]')} === 0`);
+    await chipMenu('Close all 4 tabs in group');
+    await app.waitFor(`!${chip} && ${count('.tab')} === ${tabs - 1}`);
+  });
+
   await t.test('tab right-click: rename, duplicate, reconnect, close others', async () => {
     const tabMenu = (item) => app.eval(`(() => { document.querySelector('.tab.active').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
       [...document.querySelectorAll('#menu button')].find((b) => b.textContent === '${item}').click(); })()`);
