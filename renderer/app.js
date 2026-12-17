@@ -638,7 +638,7 @@ function foldGroups(changes) {
   const is = new Map([...now].map(([k, n]) => [k, n.getBoundingClientRect()])); // before any slide starts moving them
   const lead = new Map(); // tab id -> the id of the tab its group shows when collapsed: where it folds to
   for (const list of Map.groupBy(tabs, groupOf).values()) for (const t of list) lead.set(t.id, standIn(list).id);
-  // fill: hold the first frame through a delay, and a ghost's last until it is removed; nothing else outlasts its slide
+  // fill: a ghost holds its first frame through its delay and its last until it is removed; nothing else outlasts its slide
   const slide = (n, frames, delay = 0, fill = 'none') => sliding.push(n.animate(frames, { ...SLIDE, delay, fill }));
   for (const n of now.values()) { // still shown: from where it was, or (just shown) from where its group's tab was
     const from = was.get(n.dataset.key) || was.get(lead.get(n.dataset.key));
@@ -658,7 +658,7 @@ function foldGroups(changes) {
     queued.set(lead.get(k), order + 1);
     Object.assign(n.style, { left: from.left - box.left + 'px', top: from.top - box.top + 'px', width: from.width + 'px', height: from.height + 'px' });
     ghosts.append(n);
-    slide(n, [{ transform: 'none', opacity: 1 }, { transform: `translateX(${dx}px) scale(.9)`, opacity: 0 }], STAGGER * order, 'forwards');
+    slide(n, [{ transform: 'none', opacity: 1 }, { transform: `translateX(${dx}px) scale(.9)`, opacity: 0 }], STAGGER * order, 'both');
   }
   if (!ghosts.children.length) return;
   document.body.append(ghosts);
@@ -735,7 +735,8 @@ document.querySelectorAll('[data-layout]').forEach((b) => (b.onclick = () => cur
 // Right-click a tab. Sections that would be empty are left out, so no two separators touch.
 function tabMenu(e, t) {
   const many = t.panes.length > 1, others = tabs.filter((x) => x !== t);
-  const right = tabs.slice(tabs.indexOf(t) + 1).filter((x) => !hidden.has(x)); // what you see to its right, not a collapsed group's tabs
+  // To its right as you see it: a collapsed group's hidden tabs go with the tab they fold into, so t's own stay.
+  const right = tabs.slice(tabs.indexOf(t) + 1).filter((x) => !hidden.has(x) || groupOf(x) !== groupOf(t));
   const closeAll = (list) => () => list.forEach(closeTab);
   // A tab with one session has no pane header to right-click, so its remote desktops are offered here too.
   const desks = t.panes.filter(isDesk);
@@ -795,10 +796,12 @@ function movePane(p, to) {
   const from = tabOf(p);
   if (from === to) return;
   if (to && to.panes.length >= MAX_PANES) return toast(`A tab holds up to ${MAX_PANES} sessions`);
+  const own = !to;
   to ||= newTab();
   removePane(from, p);
   addPane(to, p);
   if (!from.panes.length) dropTab(from);
+  if (own) shutGroups.delete(groupOf(to)); // a session given its own tab shows up next to the tab it left, not folded away
   selectTab(to);
 }
 
