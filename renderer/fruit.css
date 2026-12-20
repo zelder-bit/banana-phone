@@ -129,6 +129,19 @@ input:focus, select:focus { outline: none; border-color: var(--orange); }
 .tab-group { display: flex; align-items: center; gap: 4px; align-self: center; flex: none; margin: 0 2px 0 8px; padding: 1px 8px; border-radius: 999px; background: var(--surface-2); color: var(--muted); font-size: .75rem; font-weight: 700; white-space: nowrap; }
 .tab-group:first-child { margin-left: 0; }
 .tab-group img { width: 14px; height: 14px; }
+.tab-group { border: 0; font-family: inherit; cursor: default; }
+.tab-group.folds { cursor: pointer; }
+.tab-group.folds::before { content: '▾'; color: var(--orange); } /* like the sidebar's folders; no transition: each fold draws a new chip */
+.tab-group.folds[aria-expanded='false']::before { transform: rotate(-90deg); }
+.tab-group.folds:hover { color: var(--ink); background: var(--line); }
+.tab-group[data-more]::after { content: '+' attr(data-more); margin-left: 2px; padding: 0 5px; border-radius: 999px; background: var(--orange); color: #fff; }
+/* the tab a collapsed group shows: two card edges behind it say there is more */
+.tab-group[data-more] + .tab { box-shadow: 3px -2px 0 -1px var(--line), 6px -4px 0 -2px var(--surface-2); margin-right: 6px; }
+/* tabs sliding away into their group's tab, after the strip has been redrawn without them: under the strip, so they
+   disappear behind the tab they fold into, and under the tabs that slide over to take their places */
+.tabs { position: relative; z-index: 1; }
+.tab-ghosts { position: fixed; overflow: hidden; pointer-events: none; z-index: 0; }
+.tab-ghosts > .tab { position: absolute; margin: 0; }
 .tab.drop, .tabs.drop { outline: 2px dashed var(--leaf); outline-offset: -2px; }
 .tab .x { border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: 50%; width: 20px; height: 20px; }
 .tab .x:hover { background: var(--line); color: var(--ink); }

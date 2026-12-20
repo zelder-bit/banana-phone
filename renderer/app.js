@@ -193,6 +193,7 @@ async function moveTo(kind, id, to, before) {
   if (kind === 'folder') { // carry the open/closed state of the folder and its subfolders to their new paths
     for (const f of [...openFolders]) if (inFolder(f, id)) { openFolders.delete(f); openFolders.add(v.result + f.slice(id.length)); }
     saveOpen();
+    for (const g of [...shutGroups]) if (g !== MIXED && inFolder(g, id)) { shutGroups.delete(g); shutGroups.add(v.result + g.slice(id.length)); } // and of its tab groups
   }
   refresh(v);
 }
@@ -504,6 +505,11 @@ sIn.onkeydown = (e) => {
 
 const tabs = [];
 let current = null;
+let picks = 0; // counts tab selections, so a collapsed group can show the tab picked last (t.picked)
+// Groups the user collapsed, by group (folder path, '' or MIXED). Not saved: tabs do not outlive the app.
+const shutGroups = new Set();
+const hidden = new Set(); // tabs that a collapsed group is not showing, as last drawn
+const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const stage = $('#stage');
 
 function newTab() {
@@ -516,9 +522,10 @@ function newTab() {
 function selectTab(t) {
   if (fsPane && !t?.panes.includes(fsPane)) setFull(null);
   current = t;
+  if (t) t.picked = ++picks;
   for (const x of tabs) x.root.hidden = x !== t;
+  render(); // first: it moves the panes into place again, which takes the keyboard away from them
   if (t?.active) focusPane(t.active);
-  render();
 }
 
 function render() {
@@ -533,23 +540,32 @@ function render() {
   const tree = treeOrder();
   const rank = (g) => (g === MIXED ? Infinity : g ? tree.indexOf(g) : tree.length);
   tabs.sort((a, b) => rank(groupOf(a)) - rank(groupOf(b))); // sort is stable, so each group keeps its opening order
-  const several = new Set(tabs.map(groupOf)).size > 1; // a "No folder" chip only matters next to other groups
-  let prev = null;
-  $('#tabs').replaceChildren(...tabs.flatMap((t) => {
-    const g = groupOf(t), chip = g !== prev && (g || several) ? groupChip(g) : null;
-    prev = g;
-    const title = tabTitle(t);
-    const tab = el('div', { className: 'tab' + (t === current ? ' active' : ''), title },
-      icon(t.panes.length === 1 ? t.panes[0].protocol : 'mixed'), el('span', { className: 't', textContent: title }),
-      el('button', { className: 'x', textContent: '×', title: 'Close tab', onclick: (e) => { e.stopPropagation(); closeTab(t); } }));
-    tab.onclick = () => selectTab(t);
-    tab.onauxclick = (e) => { if (e.button === 1) closeTab(t); };
-    tab.oncontextmenu = (e) => tabMenu(e, t);
-    paneDrop(tab, () => t);
-    return chip ? [chip, tab] : [tab];
+  const groups = Map.groupBy(tabs, groupOf); // keeps the sorted order, group by group
+  for (const g of shutGroups) if (!groups.has(g)) shutGroups.delete(g); // a group that empties starts open next time
+  const several = groups.size > 1; // a "No folder" chip only matters next to other groups
+  hidden.clear();
+  $('#tabs').replaceChildren(...[...groups].flatMap(([g, list]) => {
+    if (!(g || several) || list.length < 2) shutGroups.delete(g); // drawn open, so open it is: it must not fold by itself later
+    const chip = g || several ? groupChip(g, list) : null;
+    const shown = shutGroups.has(g) ? [standIn(list)] : list;
+    for (const t of list) if (!shown.includes(t)) hidden.add(t);
+    return [chip, ...shown.map(tabEl)].filter(Boolean);
   }));
   for (const t of tabs) layout(t);
   document.querySelectorAll('[data-layout]').forEach((b) => b.classList.toggle('on', current?.panes.length > 1 && kindOf(current.tree) === b.dataset.layout));
+}
+
+function tabEl(t) {
+  const title = tabTitle(t);
+  const tab = el('div', { className: 'tab' + (t === current ? ' active' : ''), title },
+    icon(t.panes.length === 1 ? t.panes[0].protocol : 'mixed'), el('span', { className: 't', textContent: title }),
+    el('button', { className: 'x', textContent: '×', title: 'Close tab', onclick: (e) => { e.stopPropagation(); closeTab(t); } }));
+  tab.dataset.key = t.id;
+  tab.onclick = () => selectTab(t);
+  tab.onauxclick = (e) => { if (e.button === 1) closeTab(t); };
+  tab.oncontextmenu = (e) => tabMenu(e, t);
+  paneDrop(tab, () => t);
+  return tab;
 }
 
 // A tab's group: the folder of its sessions ('' = none, e.g. local terminals), or MIXED when they differ.
@@ -561,9 +577,93 @@ function groupOf(t) {
 }
 // Every folder in the order the sidebar draws them: each folder, then everything inside it.
 const treeOrder = (parent = '') => kidsOf(parent).flatMap((f) => [f, ...treeOrder(f)]);
-const groupChip = (g) => g === MIXED ? el('span', { className: 'tab-group', textContent: 'Mixed', title: 'Sessions from different folders' })
-  : !g ? el('span', { className: 'tab-group', textContent: 'No folder', title: 'Local terminals and connections outside any folder' })
-  : el('span', { className: 'tab-group', title: g }, el('img', { src: `svg/${view.folderIcons[g] || 'crate'}.svg`, alt: '' }), el('span', { textContent: g.split('/').pop() }));
+// The chip in front of a group's tabs. With two or more tabs, clicking it collapses the group into one tab.
+function groupChip(g, list) {
+  const chip = g === MIXED ? el('button', { className: 'tab-group', textContent: 'Mixed', title: 'Sessions from different folders' })
+    : !g ? el('button', { className: 'tab-group', textContent: 'No folder', title: 'Local terminals and connections outside any folder' })
+    : el('button', { className: 'tab-group', title: g }, el('img', { src: `svg/${view.folderIcons[g] || 'crate'}.svg`, alt: '' }), el('span', { textContent: g.split('/').pop() }));
+  chip.dataset.key = 'group:' + g;
+  const shut = shutGroups.has(g); // render() keeps only groups with a chip and two or more tabs in it
+  if (list.length > 1) {
+    chip.classList.add('folds');
+    chip.ariaExpanded = String(!shut);
+    chip.onclick = () => foldGroups(new Map([[g, !shut]]));
+  }
+  if (shut) { // the badge, drawn by CSS so the chip's text stays its name; it pops when a session joins the group
+    chip.dataset.more = list.length - 1;
+    if (list.length > shutSize.get(g) && !calm()) chip.animate([{ transform: 'scale(1.15)' }, { transform: 'none' }], SLIDE);
+  }
+  shutSize.set(g, shut ? list.length : Infinity);
+  chip.oncontextmenu = (e) => groupMenu(e, g, list);
+  return chip;
+}
+const shutSize = new Map(); // group -> its number of tabs when last drawn collapsed (Infinity: drawn open)
+// The one tab a collapsed group shows: the one picked last, so the tab you are on stays in view.
+const standIn = (list) => list.reduce((a, b) => ((b.picked || 0) > (a.picked || 0) ? b : a));
+
+function groupMenu(e, g, list) {
+  const all = [...new Set(tabs.map(groupOf))], others = all.filter((x) => x !== g);
+  const foldable = others.filter((x) => !shutGroups.has(x) && tabs.filter((t) => groupOf(t) === x).length > 1);
+  const shut = shutGroups.has(g);
+  const folds = [
+    ...(list.length > 1 ? [[shut ? 'Expand group' : 'Collapse group', () => foldGroups(new Map([[g, !shut]]))]] : []),
+    ...(foldable.length ? [['Collapse other groups', () => foldGroups(new Map(foldable.map((x) => [x, true])))]] : []),
+    ...(shutGroups.size ? [['Expand all groups', () => foldGroups(new Map(all.map((x) => [x, false])))]] : []),
+  ];
+  menu(e, [
+    ...(folds.length ? [...folds, '-'] : []),
+    [`Close ${list.length > 1 ? `all ${list.length} tabs` : 'tab'} in group`, () => list.forEach(closeTab), 'danger'],
+  ]);
+}
+
+// Collapse (true) or expand (false) groups, and slide the tabs: hidden ones into their group's remaining tab,
+// shown ones out of it, everything else to its new place. render() builds new tab elements, so this is FLIP:
+// measure where each element is (First), render (Last), then animate each one from its old place (Invert, Play).
+const SLIDE = { duration: 180, easing: 'cubic-bezier(.2, .8, .2, 1)' }; // the sidebar's .18s
+const STAGGER = 20; // ms between tabs sliding into the same tab, so they visibly stack up
+let sliding = [];
+function foldGroups(changes) {
+  const strip = $('#tabs');
+  const before = new Map([...strip.children].map((n) => [n.dataset.key, n]));
+  const was = new Map([...before].map(([k, n]) => [k, n.getBoundingClientRect()])); // mid-slide, this is where it is now
+  for (const a of sliding) a.cancel();
+  sliding = [];
+  $('.tab-ghosts')?.remove();
+  for (const [g, shut] of changes) shut ? shutGroups.add(g) : shutGroups.delete(g);
+  render();
+  if (current?.active) focusPane(current.active); // the chip took the keyboard on the click, and render() dropped it
+  if (calm()) return;
+  const box = strip.getBoundingClientRect();
+  const now = new Map([...strip.children].map((n) => [n.dataset.key, n]));
+  const is = new Map([...now].map(([k, n]) => [k, n.getBoundingClientRect()])); // before any slide starts moving them
+  const lead = new Map(); // tab id -> the id of the tab its group shows when collapsed: where it folds to
+  for (const list of Map.groupBy(tabs, groupOf).values()) for (const t of list) lead.set(t.id, standIn(list).id);
+  // fill: a ghost holds its first frame through its delay and its last until it is removed; nothing else outlasts its slide
+  const slide = (n, frames, delay = 0, fill = 'none') => sliding.push(n.animate(frames, { ...SLIDE, delay, fill }));
+  for (const n of now.values()) { // still shown: from where it was, or (just shown) from where its group's tab was
+    const from = was.get(n.dataset.key) || was.get(lead.get(n.dataset.key));
+    if (!from) continue;
+    const dx = from.left - is.get(n.dataset.key).left;
+    if (was.has(n.dataset.key)) { if (dx) slide(n, [{ transform: `translateX(${dx}px)` }, { transform: 'none' }]); }
+    else slide(n, [{ transform: `translateX(${dx}px) scale(.9)`, opacity: 0 }, { transform: 'none', opacity: 1 }]);
+  }
+  // Just hidden: their old elements are gone from the strip, so slide them as ghosts over it, into their group's tab.
+  const ghosts = el('div', { className: 'tab-ghosts' });
+  Object.assign(ghosts.style, { left: box.left + 'px', top: box.top + 'px', width: box.width + 'px', height: box.height + 'px' });
+  const queued = new Map(); // stand-in id -> ghosts already sliding into it
+  for (const [k, n] of before) {
+    const to = !now.has(k) && is.get(lead.get(k)); // a closed tab or a chip that went away has nowhere to go
+    if (!to) continue;
+    const from = was.get(k), dx = to.left - from.left, order = queued.get(lead.get(k)) || 0;
+    queued.set(lead.get(k), order + 1);
+    Object.assign(n.style, { left: from.left - box.left + 'px', top: from.top - box.top + 'px', width: from.width + 'px', height: from.height + 'px' });
+    ghosts.append(n);
+    slide(n, [{ transform: 'none', opacity: 1 }, { transform: `translateX(${dx}px) scale(.9)`, opacity: 0 }], STAGGER * order, 'both');
+  }
+  if (!ghosts.children.length) return;
+  document.body.append(ghosts);
+  Promise.all(sliding.map((a) => a.finished)).then(() => ghosts.remove(), () => {}); // a cancel is fine: the next fold removes it
+}
 
 // The only places a tab's panes change, so t.panes always matches the tree.
 function setTree(t, tree) { t.tree = tree; t.panes = leaves(tree); }
@@ -634,7 +734,9 @@ document.querySelectorAll('[data-layout]').forEach((b) => (b.onclick = () => cur
 
 // Right-click a tab. Sections that would be empty are left out, so no two separators touch.
 function tabMenu(e, t) {
-  const many = t.panes.length > 1, others = tabs.filter((x) => x !== t), right = tabs.slice(tabs.indexOf(t) + 1);
+  const many = t.panes.length > 1, others = tabs.filter((x) => x !== t);
+  // To its right as you see it: a collapsed group's hidden tabs go with the tab they fold into, so t's own stay.
+  const right = tabs.slice(tabs.indexOf(t) + 1).filter((x) => !hidden.has(x) || groupOf(x) !== groupOf(t));
   const closeAll = (list) => () => list.forEach(closeTab);
   // A tab with one session has no pane header to right-click, so its remote desktops are offered here too.
   const desks = t.panes.filter(isDesk);
@@ -694,10 +796,12 @@ function movePane(p, to) {
   const from = tabOf(p);
   if (from === to) return;
   if (to && to.panes.length >= MAX_PANES) return toast(`A tab holds up to ${MAX_PANES} sessions`);
+  const own = !to;
   to ||= newTab();
   removePane(from, p);
   addPane(to, p);
   if (!from.panes.length) dropTab(from);
+  if (own) shutGroups.delete(groupOf(to)); // a session given its own tab shows up next to the tab it left, not folded away
   selectTab(to);
 }
 
