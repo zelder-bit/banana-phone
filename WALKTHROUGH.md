@@ -1012,17 +1012,27 @@ function ensureBridge() {
       { crypt: { cypher: 'AES-256-CBC', key }, log: { level: 'ERRORS' }, maxInactivityTime: 0 },
     );
     server.webSocketServer.on('listening', () => resolve(server.webSocketServer.address().port));
-    server.on('open', (c) => c.guacdClient.guacdConnection.setNoDelay(true));
   });
   return bridge;
 }
+```
+
+guacamole-lite opens the socket to guacd itself and offers no option for how it is set up. So `guacd.js` wraps guacamole-lite's own `connect` and sets the socket up the moment it exists, before a single byte has arrived:
+
+```js
+const connect = ClientConnection.prototype.connect;
+ClientConnection.prototype.connect = function (...args) {
+  connect.apply(this, args);
+  this.guacdClient.guacdConnection.setEncoding('utf8').setNoDelay(true);
+};
 ```
 
 * `port: 0` asks the operating system for any free port; we read the real one once it is `listening`.
 * `maxInactivityTime: 0` turns off guacamole-lite's idle disconnect, so an RDP session you are only watching does not get dropped.
 * There is one bridge for everything. Which guacd a session reaches is not decided by a port the page could choose but by the session's token (next section): normally the guacd on port 4822, and for a shared folder the guacd that holds that folder.
 * `verifyClient` is a hook of the websocket library: it is asked before a connection is accepted. It is how a token is made to work only once (also next section).
-* **`setNoDelay(true)`** turns off **Nagle's algorithm** on guacamole-lite's connection to guacd. By default TCP holds back a small message until the other side has acknowledged the previous one, so it can bundle several into one packet. The other side, guacd, delays its acknowledgements until it has something of its own to send (or up to 40 ms). So each mouse move, a few dozen bytes, waited behind the last one. Measured with traffic shaped like a session's, that was 8 ms typical and up to 40 ms worst case, against well under 1 ms with Nagle off. guacamole-lite opens the socket itself and never turns it off, so the bridge does it when guacamole-lite reports a connection as `'open'` (after guacd's handshake). The websocket side needs nothing: the `ws` library already turns Nagle off on its sockets. A shared folder's session connects to guacd through a unix socket, where the call does nothing, and then through `nc` inside its container (below), which leaves Nagle on, and nothing small fixes that; those sessions keep a few ms more.
+* **`setNoDelay(true)`** turns off **Nagle's algorithm** on guacamole-lite's connection to guacd. By default TCP holds back a small message until the other side has acknowledged the previous one, so it can bundle several into one packet. The other side, guacd, delays its acknowledgements until it has something of its own to send (or up to 40 ms). So each mouse move, a few dozen bytes, waited behind the last one. Measured with traffic shaped like a session's, that was 8 ms typical and up to 40 ms worst case, against well under 1 ms with Nagle off. guacamole-lite never turns it off, so the wrapper above does. The websocket side needs nothing: the `ws` library already turns Nagle off on its sockets. A shared folder's session connects to guacd through a unix socket, where the call does nothing, and then through `nc` inside its container (below), which leaves Nagle on, and nothing small fixes that; those sessions keep a few ms more.
+* **`setEncoding('utf8')`** keeps characters whole. TCP delivers bytes in pieces of whatever size the network chose, and guacamole-lite turned each piece into text on its own (`data.toString()`). A character like "é" is two bytes in UTF-8 and "€" three; when a piece ended between them, each half became a "�". That hit text coming from the remote side: the clipboard and file names. With the encoding set on the socket, Node holds back an unfinished character until the rest of its bytes arrive, and guacamole-lite gets text instead of bytes (its `toString()` on text changes nothing). It is set before connecting because guacamole-lite reports `'open'` only after an `await`, by which time guacd may already have sent data.
 
 ### Tokens: how credentials reach guacd without passing through the page
 

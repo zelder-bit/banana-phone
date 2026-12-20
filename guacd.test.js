@@ -562,3 +562,19 @@ require('net').createServer().listen(Number(a[a.indexOf('-l') + 1]), a[a.indexOf
   await assert.rejects(late, /banana-phone is quitting/);
   assert.strictEqual(started().length, 3);
 });
+
+test("a character whose bytes guacd sends in two pieces reaches the page whole", async () => {
+  require('./guacd'); // sets up guacamole-lite's socket to guacd
+  const ClientConnection = require('guacamole-lite/lib/ClientConnection');
+  const bytes = Buffer.from('4.test,2.é€;');
+  const at = bytes.indexOf(0xC3) + 1; // between the two bytes of é
+  const guacd = net.createServer((s) => { s.write(bytes.subarray(0, at)); setTimeout(() => s.end(bytes.subarray(at)), 50); });
+  await new Promise((r) => guacd.listen(0, '127.0.0.1', r));
+  let toPage;
+  const got = new Promise((r) => { toPage = r; });
+  const c = Object.assign(Object.create(ClientConnection.prototype), {
+    logger: { log() {} }, connectionSettings: { connection: {} }, clientOptions: {}, webSocket: new (require('events'))(), send: toPage,
+  });
+  c.connect({ host: '127.0.0.1', port: guacd.address().port });
+  try { assert.strictEqual(await got, '4.test,2.é€;'); } finally { c.guacdClient.close(); guacd.close(); }
+});
