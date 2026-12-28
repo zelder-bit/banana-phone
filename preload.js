@@ -21,6 +21,12 @@ contextBridge.exposeInMainWorld('bp', {
   fullScreen: (on) => ipcRenderer.send('win:fullscreen', on),
   onLeftFullScreen: (fn) => ipcRenderer.on('win:left-fullscreen', () => fn()),
   minimize: () => ipcRenderer.send('win:minimize'),
+  updateState: () => ipcRenderer.invoke('update:get'),
+  updateCheck: () => ipcRenderer.invoke('update:check'),
+  updateInstall: () => ipcRenderer.invoke('update:install'),
+  updateRestart: () => ipcRenderer.invoke('update:restart'),
+  updatePage: () => ipcRenderer.invoke('update:page'),
+  onUpdateProgress: (fn) => ipcRenderer.on('update:progress', (_e, p) => fn(p)),
   clipboardRead: () => ipcRenderer.invoke('clipboard:read'),
   clipboardWrite: (text) => ipcRenderer.send('clipboard:write', text),
 });

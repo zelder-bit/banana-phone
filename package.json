@@ -25,6 +25,7 @@
       "guacd.js",
       "pagefilter.js",
       "share.js",
+      "updater.js",
       "renderer/**",
       "node_modules/**"
     ],
