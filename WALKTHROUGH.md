@@ -71,6 +71,7 @@ banana-phone/
 ├── main.js             Electron main process: window, IPC handlers, SSH, local shells
 ├── preload.js          exposes a safe `window.bp` API to the page
 ├── store.js            load/save connections.json, search, bulk update (pure logic)
+├── knownhosts.js       known_hosts.json: the host keys and certificates trusted so far
 ├── guacd.js            starts guacd (Docker, or the installed one), runs the bridge, makes tokens
 ├── docker.js           calls the docker program; which guacd image is run
 ├── sharebox.js         shared folders: a guacd container of its own for each connection that shares
@@ -79,6 +80,7 @@ banana-phone/
 ├── share.js            shared folders: which folders may be shared, what the user agreed to (pure logic)
 ├── updater.js          finds, downloads, checks and installs a new release's AppImage (no Electron code)
 ├── store.test.js       tests for store.js
+├── knownhosts.test.js  tests for knownhosts.js
 ├── updater.test.js     tests for updater.js
 ├── guacd.test.js       tests for tokens, connection settings, the bridge and shared folders' containers
 ├── certificate.test.js tests for certificate.js, against a fake RDP server
@@ -121,8 +123,8 @@ banana-phone/
 Who loads whom:
 
 ```
-electron .  ──▶ main.js ──require──▶ store.js ──require──▶ renderer/shared.mjs
-                  │      └─require──▶ guacd.js, sharebox.js, certificate.js, share.js, updater.js, ssh2, node-pty
+electron .  ──▶ main.js ──require──▶ store.js ──require──▶ renderer/shared.mjs   (knownhosts.js requires store.js too, to write its file)
+                  │      └─require──▶ knownhosts.js, guacd.js, sharebox.js, certificate.js, share.js, updater.js, ssh2, node-pty
                   │                      │      └─require──▶ docker.js
                   │                      └─require──▶ docker.js, sharebox.js, certificate.js, pagefilter.js
                   │                   (guacd.js and share.js require shared.mjs too, for the gateway's port)
@@ -624,23 +626,23 @@ Connecting:
 ```js
     catch (e) { throw new Error(`Could not read key ${conn.keyPath}: ${e.message}`); }
 ```
-* `hostVerifier` implements **trust on first use** (the same idea as `~/.ssh/known_hosts`). The bookkeeping is shared with RDP certificates (see [Opening a session](#opening-a-session)):
+* `hostVerifier` implements **trust on first use** (the same idea as `~/.ssh/known_hosts`). The bookkeeping is shared with RDP certificates (see [Opening a session](#opening-a-session)), and is in `knownhosts.js`. Its functions take the file's path first, the way `store.load(file)` does, so `knownhosts.test.js` can try them on a file of its own:
 
 ```js
 // An unreadable file must not count as "no hosts known": that would silently re-trust every server.
-function knownHosts() {
-  try { return JSON.parse(fs.readFileSync(HOSTS, 'utf8')); }
+function knownHosts(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) {
     if (e.code === 'ENOENT') return {};
-    throw new Error(`${HOSTS} is unreadable (${e.message}); fix or delete it to trust servers anew`);
+    throw new Error(`${file} is unreadable (${e.message}); fix or delete it to trust servers anew`);
   }
 }
-const saveHosts = (hosts) => store.save(HOSTS, hosts); // atomic write, mode 600
+const saveHosts = (file, hosts) => store.save(file, hosts); // atomic write, mode 600
 
-function trust(id, fp) {
-  const hosts = knownHosts();
+function trust(file, id, fp) {
+  const hosts = knownHosts(file);
   const saved = hosts[id];
-  if (!saved) { hosts[id] = fp; saveHosts(hosts); }
+  if (!saved) { hosts[id] = fp; saveHosts(file, hosts); }
   return saved;
 }
 ```
@@ -648,7 +650,7 @@ function trust(id, fp) {
 ```js
     hostVerifier: (fp, verify) => {
       let saved;
-      try { saved = trust(hostId, fp); } catch (e) { out(`\x1b[31m${e.message}\x1b[0m\r\n`); return verify(false); }
+      try { saved = knownhosts.trust(HOSTS, hostId, fp); } catch (e) { out(`\x1b[31m${e.message}\x1b[0m\r\n`); return verify(false); }
       if (!saved) out(`\x1b[33mNew host key for ${hostId} saved (SHA256 ${fp}).\x1b[0m\r\n`);
       if (!saved || saved === fp) return verify(true);
 ```
@@ -676,7 +678,7 @@ async function confirmChanged(id, what, host, saved, fp, also = '') {
 ```
 
 * `dialog.showMessageBox` shows a native warning dialog over the window, with both fingerprints. It returns a Promise of `{ response }`, the index of the button you pressed.
-* `defaultId: 0` makes **Cancel** the button Enter presses, and `cancelId: 0` is what Esc or closing the dialog counts as. Refusing is therefore the default, and trusting takes a deliberate click. Only then is the new fingerprint saved over the old one.
+* `defaultId: 0` makes **Cancel** the button Enter presses, and `cancelId: 0` is what Esc or closing the dialog counts as. Refusing is therefore the default, and trusting takes a deliberate click. Only then is the new fingerprint saved over the old one (`knownhosts.replace`).
 * `const { response } = await …` waits for your answer and **destructures** the `response` property out of the result object.
 
 `ssh2` lets the check take its time. A `hostVerifier` that takes a second parameter, `verify`, may answer later by calling `verify(true)` or `verify(false)`, and the handshake waits until then. `.then(onOk, onError)` runs the first function with the dialog's answer, or the second if showing the dialog failed, which also refuses. The handshake still has an overall limit, `readyTimeout` (20 seconds, which also covers reaching the server at all). If you take longer to answer, that session ends, but a key you trust is still saved, so opening the connection again goes straight through. `try { verify(ok); } catch {}` is there because ssh2 throws if it is answered after it gave up.
@@ -687,13 +689,18 @@ Fingerprints live in `~/.config/banana-phone/known_hosts.json`. To make banana-p
 ipcMain.handle('store:forgetHost', (_e, connId) => {
   const c = data.connections.find((x) => x.id === connId);
   if (!c) return false;
-  const hosts = knownHosts();
-  const id = c.protocol === 'rdp' ? rdpId(c) : sshId(c);
+  return knownhosts.forget(HOSTS, c.protocol === 'rdp' ? rdpId(c) : sshId(c));
+});
+```
+
+```js
+function forget(file, id) {
+  const hosts = knownHosts(file);
   if (!(id in hosts)) return false;
   delete hosts[id];
-  saveHosts(hosts);
+  saveHosts(file, hosts);
   return true;
-});
+}
 ```
 
 `id in hosts` is `true` if the object has that key (`!(…)` negates it, so nothing is rewritten when there was nothing to forget). `delete hosts[id]` removes it. SSH entries are stored as `host:port` and RDP ones as `rdp host:port`, so one server can have both.
@@ -753,7 +760,7 @@ ipcMain.handle('session:open', async (_e, connId, cols = 80, rows = 24, run) => 
     // guacd then accepts only that exact certificate on its own connection.
     const { who, label, read, gateway } = identityOf(conn); // the server itself, or the gateway in front of it
     const { fp, cert } = await read();
-    const saved = trust(rdpId(conn), fp);
+    const saved = knownhosts.trust(HOSTS, rdpId(conn), fp);
     const also = Array.isArray(conn.shares) ? `\n\nThis connection shares with the server: ${conn.shares.map((s) => share.visible(s?.path)).join(', ')}` : '';
     if (saved && saved !== fp && !(await confirmChanged(rdpId(conn), 'certificate', label, saved, fp, also))) {
       throw new Error(`The certificate of ${who} has changed and was not trusted, so banana-phone did not connect. Expected SHA256 ${saved}, got ${fp}.`);

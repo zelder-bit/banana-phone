@@ -7,6 +7,7 @@ Counts are from `npm test` on 2026-11-25 (42 passed, with `share.test.js`) and f
 |---|---|---|
 | Store | `store.test.js` | 19 |
 | Certificates | `certificate.test.js` | 6 |
+| Known servers | `knownhosts.test.js` | 4 |
 | Remote desktop | `guacd.test.js` | 17 |
 | Split tree | `layout.test.js` | 6 (added with nested splits; not in the counts above) |
 | Updates | `updater.test.js` | 8 (added with in-app updates; not in the counts above) |
@@ -50,6 +51,17 @@ These test `store.js` directly on plain data and temporary files. No Electron, n
 | an old file loads alphabetical and keeps a saved order afterwards | A file from before drag-to-reorder opens in the old alphabetical order, and after one move the order you chose is kept. |
 | a folder moved by drag keeps its icon, and so do its subfolders | Moving a folder keeps the icons of the folder and its subfolders. |
 | upsert keeps only well-formed saved commands | Saved commands from the page are cleaned up: entries without a name and a command are dropped, "Run on start" is only on when it is really `true`, a value that is not a list becomes no commands, and leaving the field out keeps the saved ones. |
+
+## Known servers suite (`knownhosts.test.js`, 4 tests)
+
+These test `knownhosts.js` on temporary files.
+
+| Test | What it proves |
+|---|---|
+| a server is saved the first time, and a changed fingerprint is reported, not saved | A new server is remembered; one that shows something else later is noticed every time, until you agree to the change. The file is readable by you alone. |
+| forgetting a server leaves the others, and says whether there was one | **Forget saved key** removes that server only. |
+| an unreadable file is an error, never "no servers known", and is left as it is | A damaged file stops the connection instead of trusting every server anew, and is not overwritten. |
+| SSH, RDP and a gateway in front of RDP are kept under names of their own | One machine's SSH key and RDP certificate do not mix, and servers behind one gateway share the gateway's. |
 
 ## Certificate suite (`certificate.test.js`, 6 tests)
 

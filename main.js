@@ -7,6 +7,8 @@ const { spawn } = require('child_process');
 const { Client } = require('ssh2');
 const pty = require('node-pty');
 const store = require('./store');
+const knownhosts = require('./knownhosts');
+const { sshId, rdpId, gatewayOf } = knownhosts;
 const guacd = require('./guacd');
 const sharebox = require('./sharebox');
 const certificate = require('./certificate');
@@ -94,24 +96,6 @@ change('store:bulkApply', (filter, patch) => {
 
 // ---- sessions ---------------------------------------------------------------
 
-// An unreadable file must not count as "no hosts known": that would silently re-trust every server.
-function knownHosts() {
-  try { return JSON.parse(fs.readFileSync(HOSTS, 'utf8')); }
-  catch (e) {
-    if (e.code === 'ENOENT') return {};
-    throw new Error(`${HOSTS} is unreadable (${e.message}); fix or delete it to trust servers anew`);
-  }
-}
-const saveHosts = (hosts) => store.save(HOSTS, hosts); // atomic write, mode 600
-
-// Trust on first use, for SSH host keys and RDP certificates alike. Returns the fingerprint saved
-// before this call: undefined the first time (fp is saved now), equal to fp if unchanged.
-function trust(id, fp) {
-  const hosts = knownHosts();
-  const saved = hosts[id];
-  if (!saved) { hosts[id] = fp; saveHosts(hosts); }
-  return saved;
-}
 // A known server now shows a different key or certificate. Ask, with Cancel as the default (Enter and
 // Esc both refuse); Trust replaces the saved fingerprint. Resolves true when trusted.
 async function confirmChanged(id, what, host, saved, fp, also = '') {
@@ -128,16 +112,10 @@ async function confirmChanged(id, what, host, saved, fp, also = '') {
     noLink: true,
   });
   if (response !== 1) return false;
-  const hosts = knownHosts();
-  hosts[id] = fp;
-  saveHosts(hosts);
+  knownhosts.replace(HOSTS, id, fp);
   return true;
 }
 
-const sshId = (c) => `${c.host}:${c.port || 22}`;
-// Through a Remote Desktop Gateway, the certificate banana-phone can read and remember is the gateway's.
-const gatewayOf = (c) => (c.gatewayHost ? `${c.gatewayHost}:${store.gatewayPort(c)}` : '');
-const rdpId = (c) => (c.gatewayHost ? `rdgw ${gatewayOf(c)}` : `rdp ${c.host}:${c.port || 3389}`);
 // Whose certificate banana-phone reads itself before an RDP connection, and how.
 //   who, label: its name in a sentence, and in the title of the "changed" dialog
 //   read(): { fp: the fingerprint just read, cert: what guacd is to accept from the server, as rdpFingerprint gives it }
@@ -161,12 +139,7 @@ function identityOf(conn) {
 ipcMain.handle('store:forgetHost', (_e, connId) => {
   const c = data.connections.find((x) => x.id === connId);
   if (!c) return false;
-  const hosts = knownHosts();
-  const id = c.protocol === 'rdp' ? rdpId(c) : sshId(c);
-  if (!(id in hosts)) return false;
-  delete hosts[id];
-  saveHosts(hosts);
-  return true;
+  return knownhosts.forget(HOSTS, c.protocol === 'rdp' ? rdpId(c) : sshId(c));
 });
 
 // ---- shared folders (RDP) -----------------------------------------------------
@@ -277,7 +250,7 @@ function openSsh(id, conn, cols, rows, start) {
     // Trust on first use; if a known host's key changes, ask. ssh2 waits until verify() is called.
     hostVerifier: (fp, verify) => {
       let saved;
-      try { saved = trust(hostId, fp); } catch (e) { out(`\x1b[31m${e.message}\x1b[0m\r\n`); return verify(false); }
+      try { saved = knownhosts.trust(HOSTS, hostId, fp); } catch (e) { out(`\x1b[31m${e.message}\x1b[0m\r\n`); return verify(false); }
       if (!saved) out(`\x1b[33mNew host key for ${hostId} saved (SHA256 ${fp}).\x1b[0m\r\n`);
       if (!saved || saved === fp) return verify(true);
       out(`\x1b[31mThe host key of ${hostId} has CHANGED.\r\nSaved ${saved}\r\nNow   ${fp}\x1b[0m\r\n`
@@ -322,7 +295,7 @@ ipcMain.handle('session:open', async (_e, connId, cols = 80, rows = 24, run) => 
     // guacd then accepts only that exact certificate on its own connection.
     const { who, label, read, gateway } = identityOf(conn); // the server itself, or the gateway in front of it
     const { fp, cert } = await read();
-    const saved = trust(rdpId(conn), fp);
+    const saved = knownhosts.trust(HOSTS, rdpId(conn), fp);
     const also = Array.isArray(conn.shares) ? `\n\nThis connection shares with the server: ${conn.shares.map((s) => share.visible(s?.path)).join(', ')}` : '';
     if (saved && saved !== fp && !(await confirmChanged(rdpId(conn), 'certificate', label, saved, fp, also))) {
       throw new Error(`The certificate of ${who} has changed and was not trusted, so banana-phone did not connect. Expected SHA256 ${saved}, got ${fp}.`);
