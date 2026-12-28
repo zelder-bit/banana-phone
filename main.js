@@ -1,13 +1,15 @@
-const { app, BrowserWindow, ipcMain, safeStorage, Menu, dialog, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, Menu, dialog, clipboard, net, shell } = require('electron');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
+const { spawn } = require('child_process');
 const { Client } = require('ssh2');
 const pty = require('node-pty');
 const store = require('./store');
 const guacd = require('./guacd');
 const share = require('./share');
+const updater = require('./updater');
 
 const dir = app.getPath('userData'); // ~/.config/banana-phone
 const FILE = path.join(dir, 'connections.json');
@@ -355,6 +357,58 @@ ipcMain.on('win:minimize', () => win?.minimize());
 ipcMain.handle('clipboard:read', () => clipboard.readText());
 ipcMain.on('clipboard:write', (_e, text) => { if (typeof text === 'string') clipboard.writeText(text); });
 
+// ---- updates (updater.js) ----------------------------------------------------
+
+let found = null; // the newest release, as updater.latest gives it
+let installing = null; // the Promise of a download under way
+let progress = 0; // of that download, 0 to 1
+let part = ''; // where it is being written
+let ready = ''; // the version that has taken this one's place on disk and starts next time
+let startAfter = ''; // the AppImage to start once this process has ended
+const fetchUpdate = (url, options) => net.fetch(url, options); // Chromium's: follows the system's proxy settings
+
+const updateView = () => ({
+  current: app.getVersion(),
+  latest: found && updater.newer(found.version, app.getVersion()) ? { version: found.version, changes: found.changes, size: found.file?.size } : null,
+  why: updater.running(process.env, process.execPath).why || (found && !found.file ? 'This release has no AppImage that banana-phone can check. See the releases page.' : ''),
+  packaged: app.isPackaged, // run from source, the page does not look for updates unless asked
+  installing: !!installing, progress, ready,
+});
+ipcMain.handle('update:get', () => updateView());
+ipcMain.handle('update:check', async () => {
+  if (!installing && !ready) {
+    const release = await updater.latest(fetchUpdate);
+    if (!installing && !ready) found = release; // one being installed stays the one that is shown
+  }
+  return updateView();
+});
+// The page says "install", never what or from where: that is what the last check found.
+ipcMain.handle('update:install', async () => {
+  if (ready) return updateView();
+  installing ||= (async () => {
+    const { file, why } = updater.running(process.env, process.execPath);
+    if (why) throw new Error(why);
+    if (!found?.file || !updater.newer(found.version, app.getVersion())) throw new Error('There is no update to install.');
+    const { version } = found;
+    progress = 0;
+    part = updater.partOf(file);
+    await updater.install(fetchUpdate, found.file, file, (p) => {
+      if (Math.floor(p * 100) > Math.floor(progress * 100)) send('update:progress', p); // a hundred messages, not thousands
+      progress = p;
+    });
+    ready = version;
+  })().finally(() => { installing = null; part = ''; });
+  await installing;
+  return updateView();
+});
+ipcMain.handle('update:restart', () => {
+  if (!ready) throw new Error('There is no installed update to start.');
+  startAfter = updater.running(process.env, process.execPath).file;
+  if (!startAfter) throw new Error('The updated AppImage has been moved or deleted. Start it yourself from where it is now.');
+  app.quit(); // the usual way out, so sessions and containers are cleaned up; will-quit does the rest
+});
+ipcMain.handle('update:page', () => shell.openExternal(updater.PAGE));
+
 // ---- app --------------------------------------------------------------------
 
 app.whenReady().then(() => {
@@ -389,4 +443,9 @@ for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => app.quit());
 app.on('will-quit', () => {
   for (const s of sessions.values()) s.close();
   guacd.stopGuacd();
+  if (part) fs.rmSync(part, { force: true }); // half a download
+  if (startAfter) {
+    const [cmd, args] = updater.relaunch(process.pid, startAfter, process.argv.slice(1)); // your own options, such as --no-sandbox, again
+    spawn(cmd, args, { detached: true, stdio: 'ignore', cwd: os.homedir(), env: shellEnv() }).unref();
+  }
 });

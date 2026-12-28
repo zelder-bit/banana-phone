@@ -20,6 +20,7 @@ A small, fruity connection manager for Linux: SSH and local terminals, plus RDP 
 - **Shared folders (RDP).** Up to eight folders of this computer, chosen in the folder dialog, read-only unless you tick otherwise. You agree once per folder list, server and account. Needs Docker. See [what has been checked](docs/shared-folders-check.md).
 - **Saved passwords** are encrypted with your system keyring, never shown to the window, and kept only for the server and account they were saved for.
 - **Without Docker,** RDP and VNC use an installed `guacd` 1.6.0 or newer. On a computer other people log in to, use Docker: an installed guacd is a localhost port with no password that any account there can use.
+- **Updates inside the app.** When a new release is out, an **Update** button appears in the top bar: it shows what changed, downloads the new AppImage, checks it and puts it in place of the old one. Restart when it suits you; sessions stay open until then. See [Updating](#updating).
 - **Juice cup status** <img src="renderer/juice-empty.png" alt="an empty glass" width="24"> <img src="renderer/juice-full.png" alt="a full glass of orange juice" width="24"> and **light and dark themes**.
 
 | Quick search (Ctrl+K) | Bulk edit by username or folder |
@@ -42,6 +43,14 @@ npm run dist       # build dist/banana-phone-<version>.AppImage
 
 Download `banana-phone-<version>.AppImage` from the [latest release](https://github.com/zelder-bit/banana-phone/releases/latest), or build it with `npm run dist`. Only that file is needed, but the machine needs FUSE 2, Docker (or, without Docker, an installed guacd 1.6.0 or newer) for RDP/VNC, and a keyring for saved passwords: see [requirements.txt](requirements.txt) for the full list.
 
+## Updating
+
+banana-phone asks GitHub for the [latest release](https://github.com/zelder-bit/banana-phone/releases/latest) when it starts and once a day after that. Untick "Look for updates when banana-phone starts" in the update dialog to stop that; **Check for updates** at the foot of the sidebar looks when you ask.
+
+- The new AppImage takes the place of the old one **under the same file name**, so launchers and shortcuts keep working. A file called `banana-phone-0.5.5.AppImage` may therefore hold a newer version; the foot of the sidebar shows which one is running.
+- It needs to be able to write to the folder the AppImage is in. Where it cannot, or when run from source, the dialog links to the releases page instead.
+- Versions up to 0.5.4 have no updater: download the next one by hand once.
+
 ## Releasing
 
 Bump `version` in `package.json`, merge to `main`, then tag that commit:
@@ -50,7 +59,7 @@ Bump `version` in `package.json`, merge to `main`, then tag that commit:
 git tag v0.5.4 && git push origin v0.5.4
 ```
 
-The Release workflow runs the tests and the walkthrough check, builds the AppImage, and publishes a GitHub release with the AppImage and `requirements.txt` attached. The tag must match the version in `package.json`.
+The Release workflow runs the tests and the walkthrough check, builds the AppImage, and publishes a GitHub release with the AppImage and `requirements.txt` attached. The tag must match the version in `package.json`. Running copies offer the release as an update as soon as it is published; they find the AppImage by its name, `banana-phone-<version>.AppImage`, so keep that.
 
 ## Before your first push
 

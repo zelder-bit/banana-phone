@@ -14,6 +14,7 @@
     <div class="brand"><img id="juice" src="juice-empty.png" alt="No active connections"><img class="brand-anim" src="banana-typing.gif" alt="banana-phone"></div>
     <button class="search-pill" id="open-search" title="Search connections (Ctrl+K)"><span>Search connections…</span><kbd>Ctrl K</kbd></button>
     <div class="top-right">
+      <button class="btn small primary" id="update" hidden></button>
       <button class="btn small" id="new-term" title="Local terminal (Ctrl+Shift+T)"><img class="ico" src="svg/kiwi.svg" alt=""> Terminal</button>
       <button class="btn small" id="new-conn">+ Connection</button>
       <button class="btn small" id="bulk">Bulk edit</button>
@@ -29,6 +30,7 @@
       </div>
       <div id="tree" class="tree" role="tree"></div>
       <p id="keyring-warn" class="warn small" hidden>No system keyring found: stored passwords are only obfuscated. Install gnome-keyring or KWallet.</p>
+      <button class="version" id="version" title="Check for updates"></button>
     </aside>
     <div id="side-grip" class="side-grip" role="separator" aria-orientation="vertical" aria-controls="side" aria-label="Resize the connections list" aria-valuemin="180" aria-valuemax="700" aria-valuenow="270" tabindex="0" title="Drag to resize (double-click to reset)"></div>
 
@@ -191,6 +193,22 @@
       <h2>Folder icon</h2>
       <div id="icon-grid" class="icon-grid"></div>
       <div class="actions"><button class="btn" value="cancel">Cancel</button></div>
+    </form>
+  </dialog>
+
+  <!-- updates: filled in by update.js -->
+  <dialog id="update-dlg">
+    <form class="dialog" method="dialog">
+      <h2 id="update-title"></h2>
+      <p id="update-text" role="status"></p>
+      <ul id="update-changes" class="changes"></ul>
+      <progress id="update-bar" max="1" aria-label="Download"></progress>
+      <label class="check"><input id="update-auto" type="checkbox"> Look for updates when banana-phone starts</label>
+      <div class="actions">
+        <button class="btn ghost" type="button" id="update-page">Releases page</button>
+        <button class="btn" type="button" data-cancel>Close</button>
+        <button class="btn primary" type="button" id="update-go"></button>
+      </div>
     </form>
   </dialog>
 

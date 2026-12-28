@@ -12,6 +12,10 @@ Always
   - FUSE 2:  libfuse2t64 (Debian 13, Ubuntu 24.04+) or libfuse2 (older releases)
       without it, run:  APPIMAGE_EXTRACT_AND_RUN=1 ./banana-phone-*.AppImage
 
+For updates from inside the app
+  - Internet access to github.com, and an AppImage in a folder you may
+    write to. Without either, download new versions by hand.
+
 For RDP and VNC connections
   Either
   - Docker, with your user in the "docker" group

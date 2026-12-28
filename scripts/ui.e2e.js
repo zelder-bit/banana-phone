@@ -42,7 +42,7 @@ async function launch(saved) {
     for (const end = Date.now() + 10000; !(inspector = /Debugger listening on (ws:\S+)/.exec(log)?.[1]); await sleep(50)) {
       if (Date.now() > end) throw new Error(`the main process's inspector did not start within 10 s:\n${log}`);
     }
-    return Object.assign(app, { profile, main }); // profile: where this run's connections.json is
+    return Object.assign(app, { profile, main, exited }); // profile: where this run's connections.json is; exited: settles when the app has ended
   } catch (e) {
     await cleanup(); // never leave the app (or its profile) behind when start-up fails
     throw e;
@@ -843,4 +843,55 @@ test('typing exit closes the session\'s pane, and the tab with its last one', as
   await app.click('.xterm');
   await exit();
   await app.waitFor(`${count('.tab')} === 0 && ${count('.xterm')} === 0`);
+});
+
+// The whole way to a new version, with a stand-in for GitHub and a small script as "the new AppImage".
+test('update: found, refused when damaged, installed, and started after a restart', { timeout: 60000 }, async (t) => {
+  const app = await launch();
+  t.after(() => app.close());
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-ui-upd-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const target = path.join(dir, 'banana-phone.AppImage'), started = path.join(dir, 'started');
+  fs.writeFileSync(target, 'old', { mode: 0o755 });
+  const next = `#!/bin/sh\necho "$APPIMAGE" > "${started}.tmp"; mv "${started}.tmp" "${started}"\n`; // whole at once: the test reads it as soon as it is there
+  const digest = require('crypto').createHash('sha256').update(next).digest('hex');
+  const text = (sel) => `document.querySelector(${JSON.stringify(sel)}).textContent`;
+  // body: what the download answers with. The release is always the same one.
+  const github = (version, body) => app.main(`require('electron').net.fetch = async (url) => new Response(url.startsWith('https://api.github.com/')
+    ? ${JSON.stringify(JSON.stringify({ tag_name: `v${version}`, body: '* Ripen faster by @someone in https://github.com/a/b/pull/1', assets: [{ name: `banana-phone-${version}.AppImage`, size: next.length, digest: `sha256:${digest}` }] }))}
+    : ${JSON.stringify(body)})`);
+
+  // Run from source: it says so and offers only the releases page.
+  await github('99.0.0', next);
+  await app.waitFor(`/^Version /.test(${text('#version')}) && document.querySelector("#update").hidden`);
+  await app.click('#version');
+  await app.waitFor(`/99\\.0\\.0 is out/.test(${text('#update-title')}) && /not started from an AppImage/.test(${text('#update-text')}) && document.querySelector("#update-go").hidden`);
+  assert.strictEqual(await app.eval(text('#update-changes')), 'Ripen faster');
+  await app.click('#update-dlg [data-cancel]');
+
+  // The same version is no update.
+  await github(require('../package.json').version, next);
+  await app.click('#version');
+  await app.waitFor(`/is the newest version/.test(${text('#update-text')}) && document.querySelector("#update").hidden`);
+  await app.click('#update-dlg [data-cancel]');
+
+  // From here on the app believes it runs from the AppImage in `dir`.
+  await app.main(`Object.assign(process.env, { APPIMAGE: ${JSON.stringify(target)}, APPDIR: require('path').dirname(process.execPath) })`);
+  await github('99.0.0', next.replace('echo', 'evil'));
+  await app.click('#version');
+  await app.waitFor(`${text('#update-go')} === 'Update' && !document.querySelector("#update").hidden`);
+  await app.click('#update-go');
+  await app.waitFor(`/nothing was changed/.test(${text('#update-text')}) && ${text('#update-go')} === 'Try again'`);
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), 'old');
+
+  await github('99.0.0', next);
+  await app.click('#update-go');
+  await app.waitFor(`${text('#update-go')} === 'Restart now' && ${text('#update')} === 'Restart to update'`);
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), next);
+  assert.ok(!fs.existsSync(started), 'not started before you say so');
+
+  app.eval('document.querySelector("#update-go").click()').catch(() => {}); // the app goes away under this call
+  await app.exited;
+  for (const end = Date.now() + 10000; !fs.existsSync(started) && Date.now() < end;) await sleep(100);
+  assert.strictEqual(fs.readFileSync(started, 'utf8'), '\n', 'started, without the old AppImage\'s variables');
 });

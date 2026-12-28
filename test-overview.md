@@ -8,6 +8,7 @@ Counts are from `npm test` on 2026-11-25 (42 passed, with `share.test.js`) and f
 | Store | `store.test.js` | 19 |
 | Remote desktop | `guacd.test.js` | 13 |
 | Split tree | `layout.test.js` | 6 (added with nested splits; not in the counts above) |
+| Updates | `updater.test.js` | 8 (added with in-app updates; not in the counts above) |
 | UI end-to-end | `scripts/ui.e2e.js` | 1 test with 20 steps |
 
 ## How to run
@@ -64,6 +65,21 @@ These test the pieces of `guacd.js` that do not need Docker. The RDP tests use a
 | the bridge drops the page's requests for files, however they are cut up, and passes the rest | The page cannot ask guacd for the files in a shared folder or their names: those requests are removed between the page and guacd, also when split across messages, while keys, mouse and clipboard pass unchanged. Checked through the real bridge with a stand-in guacd. |
 | resolveHost looks names up with the system resolver (including /etc/hosts) | Host names are looked up the way the rest of the system does (so `/etc/hosts` entries work for RDP and VNC), and an unknown name gives a clear error. |
 
+## Updates suite (`updater.test.js`, 8 tests)
+
+These test `updater.js` with a stand-in for GitHub and temporary files. Nothing is downloaded.
+
+| Test | What it proves |
+|---|---|
+| newer compares versions number by number, and only x.y.z counts | 0.10.0 is newer than 0.9.3, the same or an older version is not an update, and neither is a version written any other way. |
+| changes keeps the pull request titles of GitHub's notes | The dialog's list of changes has the titles only, without authors, links and release commits. |
+| latest reads the release, builds the address itself, and offers no file it could not check | The download address never comes from the answer, and a release without the AppImage or its digest has nothing to install. |
+| latest says in words why it failed | Being offline, asking GitHub too often and a GitHub error each give a clear message. |
+| running: only an AppImage this very program was started from may be replaced | Another program's AppImage is never touched, a link to the AppImage is followed, and a deleted one is noticed. |
+| install replaces the file under its old name, runnable, and reports progress | The new file has the old name and permissions, and nothing is left beside it. |
+| install changes nothing when the download is wrong, cut short, too long, refused or stalls | In all five cases the old file is untouched and the half-finished one is removed. |
+| relaunch waits for the old process to end, then starts the file with its arguments as they are | The new version starts only after the old one has ended, and odd characters in names and options are safe. |
+
 ## UI end-to-end suite (`scripts/ui.e2e.js`, 1 test, 20 steps)
 
 One test, "tabs, splits, gutter and dialogs", starts the real app with an empty throwaway profile and drives it through the Chrome DevTools Protocol with mouse and keyboard events. The 20 steps run in order and share one app, so a failing step can make later ones fail too.
@@ -94,6 +110,8 @@ All steps use local terminals only. No SSH, RDP or VNC session is opened. The SS
 | the sidebar grip widens the list, collapse still hides it, and the width survives a reload | Dragging the sidebar's edge widens it by the distance dragged, Ctrl+B-style collapse still slides it fully out at the new width, and after a reload the width is the same. This step reloads the window, so it must stay last. |
 
 A separate test, **typing exit closes the session's pane, and the tab with its last one**, opens two local terminals in one tab and types `exit` into each. The first `exit` closes only that pane; the second closes the tab too. That is the "you ended it, so it closes" path; the "ended in error, so the message stays" path and RDP sign-out need a real SSH or Windows server and are checked by hand.
+
+A third, **update: found, refused when damaged, installed, and started after a restart**, goes the whole way to a new version with a stand-in for GitHub and a small script as the new AppImage.
 
 The two drag steps do not use a real mouse drag. Real mouse drags sent through DevTools do not start HTML drag-and-drop, so the test fires synthetic `dragstart`, `dragover` and `drop` events on the row and the folder. It proves the drop handling works, not that a real mouse drag starts one. (The two gutter steps do use real mouse events.)
 
@@ -207,6 +225,8 @@ It says nothing about whether the code works.
 
 ### App and packaging
 
+- Updating a real AppImage from the real GitHub: done by hand once (a 0.5.3 build that updated itself to the published 0.5.4 and restarted, with FUSE), not by any automatic test.
+- The daily look for updates, and that unticking the box stops it: not tested at all.
 - Single-instance lock: a second launch focusing the first window instead of opening another: not tested at all.
 - Quitting on SIGTERM or SIGINT and closing sessions on quit: not tested at all.
 - The packaged AppImage: it is built by the Release job but never started or tested. In particular, nothing checks that `store.js` loading `renderer/shared.mjs` (an ES module, through `require`) works from inside the package.
