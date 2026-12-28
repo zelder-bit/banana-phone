@@ -8,6 +8,7 @@ const { Client } = require('ssh2');
 const pty = require('node-pty');
 const store = require('./store');
 const guacd = require('./guacd');
+const sharebox = require('./sharebox');
 const certificate = require('./certificate');
 const share = require('./share');
 const updater = require('./updater');
@@ -419,7 +420,7 @@ app.whenReady().then(() => {
     return app.exit(1);
   }
   Menu.setApplicationMenu(null);
-  guacd.sweep(); // shared folders' containers left by a launch that crashed; quiet if there is no Docker
+  sharebox.sweep(); // shared folders' containers left by a launch that crashed; quiet if there is no Docker
   win = new BrowserWindow({
     width: 1280, height: 820, minWidth: 720, minHeight: 480,
     title: 'banana-phone',

@@ -39,7 +39,7 @@ function lineage(p) {
 //
 // The folder is opened first and everything is asked of the open folder, not of the path again: its
 // real path (links followed) is what the rules judge, and its device and inode numbers are what
-// guacd.js later compares with the folder Docker mounted. A path looked up twice can lead to two places.
+// sharebox.js later compares with the folder Docker mounted. A path looked up twice can lead to two places.
 function pin(input, { home = os.homedir(), keep = [] } = {}) {
   if (typeof input !== 'string' || !path.isAbsolute(input)) throw new Error('Choose the folder to share by its full path, starting with /');
   const no = (why) => new Error(`${input} cannot be shared: ${why}`);
@@ -56,7 +56,7 @@ function pin(input, { home = os.homedir(), keep = [] } = {}) {
     mark = HOME_MARKS.find((m) => { try { return fs.lstatSync(`${open}/${m}`).isDirectory(); } catch { return false; } });
   } finally { fs.closeSync(fd); }
   if (!path.isAbsolute(folder)) throw no('its real location could not be worked out');
-  // guacd.js refuses these too; said here in words a person who chose a folder can act on.
+  // sharebox.js refuses these too; said here in words a person who chose a folder can act on.
   if (/[,"\x00-\x1f\x7f]/.test(folder) || folder !== folder.trim()) throw no('its path has a comma, a quote, a control character or a space at either end, which Docker cannot mount');
   const homes = [...new Set([].concat(home).filter(Boolean).map(real))];
   const names = folder.split('/');

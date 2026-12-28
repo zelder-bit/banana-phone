@@ -48,7 +48,7 @@ test('through a gateway: both certificates pinned, NLA, the gateway named with i
 
 // ---- shared folders ----
 
-// A share as main.js hands it over (see shareName in guacd.js), with one folder in it.
+// A share as main.js hands it over (see shareName in sharebox.js), with one folder in it.
 const one = (folder, rest = {}) => ({ ...rest, folders: [folder] });
 
 test('the drive is on only for an RDP connection that was given a share', () => {
@@ -67,7 +67,7 @@ test('the drive is on only for an RDP connection that was given a share', () => 
 });
 
 test("a share's container sees only that folder, read-only by default, as you, with no port", () => {
-  const { shareRunArgs, shareName, shareNet } = require('./guacd');
+  const { shareRunArgs, shareName, shareNet } = require('./sharebox');
   const args = shareRunArgs('n', one({ path: '/home/u/My Files' }));
   const after = (a, flag) => a[a.indexOf(flag) + 1];
   assert.strictEqual(after(args, '--mount'), 'type=bind,source=/home/u/My Files,target=/drive,readonly,bind-recursive=readonly,bind-propagation=rprivate');
@@ -108,7 +108,7 @@ test("a share's container sees only that folder, read-only by default, as you, w
 });
 
 test('several folders are several mounts under /drive, each read-only unless it alone is writable', () => {
-  const { shareRunArgs } = require('./guacd');
+  const { shareRunArgs } = require('./sharebox');
   const mounts = (folders) => { const a = shareRunArgs('n', { folders }); return a.flatMap((x, i) => (x === '--mount' ? [a[i + 1]] : [])); };
   const ro = ',readonly,bind-recursive=readonly,bind-propagation=rprivate';
   assert.deepStrictEqual(mounts([{ path: '/home/u/Projects', name: 'Projects' }, { path: '/home/u/Scans', name: 'Scans', writable: true }, { path: '/srv/Projects', name: 'Projects (2)', writable: 'true' }]), [
@@ -155,7 +155,8 @@ test('a share starts its container once, is reached through a private socket, an
   const ended = require('child_process').spawnSync(process.execPath, ['-e', '']).pid;
   const left = `banana-phone-guacd-${uid}-${ended}-aaaaaaaaaaaa`;
   const calls = fakeDocker(t, [left, `banana-phone-guacd-${uid}-${process.pid}-bbbbbbbbbbbb`, `banana-phone-guacd-${uid + 1}-${ended}-cccccccccccc`, `banana-phone-guacd-${uid}-${ended}-not-ours`]);
-  const { ensureShare, shareName, shareNet, stopGuacd } = require('./guacd');
+  const { ensureShare, shareName, shareNet } = require('./sharebox');
+  const { stopGuacd } = require('./guacd');
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-share-'));
   const share = { id: 'c1', folders: [{ path: folder, dev: '64', ino: '1234' }] };
   const name = shareName(share);
@@ -213,7 +214,8 @@ test('a share starts its container once, is reached through a private socket, an
 
 test('a read-only share is not started where Docker cannot keep all of it read-only', async (t) => {
   const calls = fakeDocker(t);
-  const { ensureShare, shareName, stopGuacd } = require('./guacd');
+  const { ensureShare, shareName } = require('./sharebox');
+  const { stopGuacd } = require('./guacd');
   t.after(stopGuacd);
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-share-'));
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
@@ -240,7 +242,7 @@ test('a read-only share is not started where Docker cannot keep all of it read-o
 // Sample answers, cut down to the fields that are read. The plain Docker one is from Debian 13 (Engine 26.1);
 // the others follow what each program is documented to print and were not captured from a real one.
 test('shareBlocker names rootless Docker, Podman, SELinux, Docker Desktop and an Engine too old, and nothing else', () => {
-  const { shareBlocker } = require('./guacd');
+  const { shareBlocker } = require('./sharebox');
   const info = (o) => JSON.stringify({ ServerVersion: '26.1.5', OperatingSystem: 'Debian GNU/Linux 13 (trixie)', SecurityOptions: ['name=apparmor', 'name=seccomp,profile=builtin', 'name=cgroupns'], ...o });
   const version = JSON.stringify({ Client: { Version: '26.1.5' }, Server: { Version: '26.1.5', Components: [{ Name: 'Engine', Version: '26.1.5' }, { Name: 'containerd' }] } });
   assert.strictEqual(shareBlocker(info(), version), null);
@@ -273,7 +275,8 @@ test('shareBlocker names rootless Docker, Podman, SELinux, Docker Desktop and an
 
 test('a share is not started where it is known not to work, and the message says why', async (t) => {
   const calls = fakeDocker(t);
-  const { ensureShare, stopGuacd } = require('./guacd');
+  const { ensureShare } = require('./sharebox');
+  const { stopGuacd } = require('./guacd');
   t.after(stopGuacd);
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-share-'));
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
@@ -370,7 +373,8 @@ test('the bridge drops the page\'s requests for files, however they are cut up, 
 
 test("a share's container is removed a while after its last session ends, never under a session or a token that is still good", async (t) => {
   const calls = fakeDocker(t);
-  const { openRemote, verifyClient, shareName, stopGuacd } = require('./guacd');
+  const { shareName } = require('./sharebox');
+  const { openRemote, verifyClient, stopGuacd } = require('./guacd');
   t.after(stopGuacd);
   const share = { id: 'c1', folders: [{ path: fs.mkdtempSync(path.join(os.tmpdir(), 'bp-share-')), dev: '64', ino: '1' }] };
   t.after(() => fs.rmSync(share.folders[0].path, { recursive: true, force: true }));

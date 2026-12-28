@@ -72,6 +72,8 @@ banana-phone/
 ├── preload.js          exposes a safe `window.bp` API to the page
 ├── store.js            load/save connections.json, search, bulk update (pure logic)
 ├── guacd.js            starts guacd (Docker, or the installed one), runs the bridge, makes tokens
+├── docker.js           calls the docker program; which guacd image is run
+├── sharebox.js         shared folders: a guacd container of its own for each connection that shares
 ├── certificate.js      reads the certificate of an RDP server or gateway, and looks up addresses
 ├── pagefilter.js       on the bridge: drops the page's requests for files before guacd sees them
 ├── share.js            shared folders: which folders may be shared, what the user agreed to (pure logic)
@@ -118,8 +120,10 @@ Who loads whom:
 
 ```
 electron .  ──▶ main.js ──require──▶ store.js ──require──▶ renderer/shared.mjs
-                  │      └─require──▶ guacd.js, certificate.js, share.js, updater.js, ssh2, node-pty   (guacd.js requires certificate.js too, to look up addresses;
-                  │                                                                                     guacd.js and share.js require shared.mjs, for the gateway's port)
+                  │      └─require──▶ guacd.js, sharebox.js, certificate.js, share.js, updater.js, ssh2, node-pty
+                  │                      │      └─require──▶ docker.js
+                  │                      └─require──▶ docker.js, sharebox.js, certificate.js, pagefilter.js
+                  │                   (guacd.js and share.js require shared.mjs too, for the gateway's port)
                   │
                   └─ new BrowserWindow({ preload: preload.js })
                            │
@@ -938,6 +942,8 @@ const docker = (args) => new Promise((resolve, reject) =>
         : resolve(stdout.trim())));
 ```
 
+(`docker` and `IMAGE` are in `docker.js`, because the shared folders' containers need them too.)
+
 * `new Promise((resolve, reject) => …)` wraps old-style **callback** code (`execFile` calls a function when done) into a Promise, so callers can simply `await docker([...])`.
 * `execFile` runs a program with an **argument array**, not a shell command string. Nothing in the arguments can be misread as shell syntax, which avoids injection bugs.
 
@@ -1058,7 +1064,7 @@ function ensureBridge() {
   bridge = new Promise((resolve) => {
     const server = bridgeServer = new GuacamoleLite(
       { host: '127.0.0.1', port: 0, verifyClient },
-      { host: '127.0.0.1', port: GUACD_PORT }, // where a token goes unless it names another guacd (a shared folder's, below)
+      { host: '127.0.0.1', port: GUACD_PORT }, // where a token goes unless it names another guacd (a shared folder's, from sharebox.js)
       { crypt: { cypher: 'AES-256-CBC', key }, log: { level: 'ERRORS' }, maxInactivityTime: 0 },
     );
     server.webSocketServer.on('listening', () => resolve(server.webSocketServer.address().port));
@@ -1446,6 +1452,8 @@ export const gatewayWho = (c) => JSON.stringify([c.gatewayHost || '', gatewayPor
 
 ### Shared folders: a guacd of its own
 
+The code in this section and the next is in `sharebox.js`. `guacd.js` uses only a few names from it: `ensureShare` and `hold` when a connection opens, and two when the app quits.
+
 `drive-path` is a folder where **guacd** runs, which is inside a container, so a folder of yours has to be mounted into one. A mount cannot be added to a running container, and the one guacd on port 4822 serves every pane. So a connection that shares folders gets its own guacd, in its own container. `share` is what `main.js` hands over: `{ id, server, folders }`, with one `{ path, writable, dev, ino, name }` for each folder (`share.js`, below, makes them).
 
 ```js
@@ -1615,13 +1623,13 @@ function startShare(share) {
 }
 ```
 
-* `shareEntry(name)` gives the record the app keeps for that container, making it the first time: `{ starting: null, up: false, sock: null, held: 0, idle: null, stopping: null }`. Each field is explained once, in a comment above the `shares` Map in `guacd.js`.
+* `shareEntry(name)` gives the record the app keeps for that container, making it the first time: `{ starting: null, up: false, sock: null, held: 0, idle: null, stopping: null }`. Each field is explained once, in a comment above the `shares` Map in `sharebox.js`.
 * The container's name comes from `shareName`: `banana-phone-guacd-<your user number>-<this launch's process id>-<12 hex digits>`, the digits being a SHA-256 hash of the connection's id, its server, and every folder with whether it is writable. Sessions of the same connection to the same server use one container; another connection, another server, another list of folders, or the same folder shared read-only instead of writable, gets another.
 * `shareBlocker` is told the share is writable only when **every** folder in it is (`every`): one read-only folder in the list is enough for the Engine 25 question to be asked.
 * The same `starting ||=` pattern as `ensureGuacd` makes four panes opened at once share one start-up.
 * `nc -z` only tests whether the port accepts connections. It is the same command the image's own health check runs.
 * `sweep` removes containers left over from a launch that crashed: ones with your user number whose process id is no longer running (`process.kill(pid, 0)` sends no signal, it only reports whether the process exists). It runs when the app starts and again before the first share. A second banana-phone that is still running, with another profile for instance, keeps its containers. Then it removes the networks of those same launches, in that order: Docker refuses to remove a network that still has a container on it.
-* `stopGuacd` stops every share's container on quit, then removes this launch's network and deletes the socket folder. Unlike the ordinary guacd, nothing else can be using them. Before the stop it kills the `docker exec` of every session still open (`execs`, filled in `relay`): `docker stop` waits for an attached `docker exec` to finish, and `stopGuacd` blocks until the stop returns, so nothing could have passed the bytes on. A session left open at quit used to hold the stop up until it gave up after ten seconds, with the container (and now the network) still there.
+* `stopGuacd` stops every share's container on quit, then removes this launch's network and deletes the socket folder. Unlike the ordinary guacd, nothing else can be using them. Before the stop it kills the `docker exec` of every session still open (`execs`, filled in `relay`): `docker stop` waits for an attached `docker exec` to finish, and `stopGuacd` blocks until the stop returns, so nothing could have passed the bytes on. `sharebox.js` gives `stopGuacd` a function for each side of that stop, `endShareSessions` before it and `forgetShares` after it, so that one `docker stop` ends all containers at once. A session left open at quit used to hold the stop up until it gave up after ten seconds, with the container (and now the network) still there.
 * `await s.stopping` belongs to the next section: a container that is no longer used is removed, and a start that arrives during the removal waits for it. Awaiting `undefined` (no removal has ever happened) continues at once.
 
 **Is it the right folder?** Docker mounts a *path*, and `share.js` (below) checked a path a moment earlier. In between, the path can be made to lead somewhere else: anyone who can write to a folder above the shared one can swap it for a link to, say, your home folder, and Docker, running as root, would follow it. So the folder is not trusted by its path but by what the kernel uses to tell folders apart, its **device and inode numbers**:
@@ -1793,7 +1801,7 @@ function pin(input, { home = os.homedir(), keep = [] } = {}) {
 }
 ```
 
-* **The folder is opened once, and everything is asked of the open folder.** `fs.openSync` returns a *file descriptor* (`fd`), a handle the kernel keeps pointing at that one folder whatever happens to its name afterwards. `/proc/self/fd/<fd>` is a link the kernel maintains to the real location of whatever the handle holds, with every symlink already followed; `fstat` reads the handle's device and inode numbers. So the path the rules judge and the numbers `guacd.js` later compares belong to the same folder for certain. Looking the path up twice (once to resolve it, once to inspect it) would leave a gap in which it could be redirected.
+* **The folder is opened once, and everything is asked of the open folder.** `fs.openSync` returns a *file descriptor* (`fd`), a handle the kernel keeps pointing at that one folder whatever happens to its name afterwards. `/proc/self/fd/<fd>` is a link the kernel maintains to the real location of whatever the handle holds, with every symlink already followed; `fstat` reads the handle's device and inode numbers. So the path the rules judge and the numbers `sharebox.js` later compares belong to the same folder for certain. Looking the path up twice (once to resolve it, once to inspect it) would leave a gap in which it could be redirected.
 * The real path is also what gets saved, so the folder you see in the dialog, the one you agree to and the one that is mounted are the same. A harmless-looking link to `~/.ssh` is judged, and shown, as `~/.ssh`.
 * The rules are about *your* secrets. guacd runs as you with no extra powers, so a share can never show the remote side more than you can read yourself; what needs guarding is what you can read and would not hand over: the home folder as a whole, its hidden folders (`~/.ssh`, `~/.gnupg`, `~/.config`, browser profiles), `~/snap`, and banana-phone's own folder with `connections.json` and `known_hosts.json` (`keep`, passed in by `main.js` so this file stays free of Electron and easy to test).
 * `home` may be a list. `main.js` passes two: the home folder the environment names (`$HOME`) and the one the system has on record for your account, so starting the app with an unusual `$HOME` does not leave the real one unprotected. `[].concat(home)` turns one value or a list into a list.
@@ -1864,7 +1872,7 @@ function driveNames(paths) {
 }
 ```
 
-* **Every folder passes every rule**: `pin` throws for the first one that may not be shared, and then nothing is saved or mounted. Each answer carries that folder's own device and inode numbers, which `guacd.js` checks one by one.
+* **Every folder passes every rule**: `pin` throws for the first one that may not be shared, and then nothing is saved or mounted. Each answer carries that folder's own device and inode numbers, which `sharebox.js` checks one by one.
 * **No folder twice, and none inside another.** The same folder under two names is caught by its numbers, at connect, when `pinAll` has them; at save only the paths as written are compared. A folder and one inside it are refused together because the same files would then be reachable twice, perhaps read-only by one name and writable by the other, and the question could not say which is true.
 * **`MOST` is 8.** The list comes from the page, and the question has to name every folder. A list too long to read is not one a person can agree to.
 * **Names.** With several folders the drive holds one folder for each, called what the folder is called (`path.basename`). Two folders called `Documents` become `Documents` and `Documents (2)`. Capitals are ignored when comparing, because Windows ignores them: `documents` beside `Documents` would be one name there. Characters Windows does not allow in a name become `_`, and a name Windows keeps for a device (`CON`, `NUL`, `COM1` …) gets a `_` after it. The names follow the order of the list, which is one reason the order is part of what you agree to.
@@ -1969,7 +1977,7 @@ function agreementKey() {
 * **Why a signature and not a plain hash.** Everything the agreement covers is written in `connections.json` and `known_hosts.json`. A plain hash of those could be worked out by anything able to write the files (a restored backup, a sync tool, another program running as you) and written in beside them. An HMAC also needs a key. `agreementKey` makes 32 random bytes the first time, and stores them the way passwords are stored: encrypted by the system keyring (`enc`), in `share-key.json`. If the key cannot be read, a new one is made and every share is simply asked about again; if it cannot be saved, it lasts until the app quits. Without a keyring the key is only obfuscated, as passwords are, and the sidebar warning about that applies here too.
 * **An agreement cannot be saved in, and does not come back.** `store:save` drops any `shareOk` the page sends, `upsert` never takes one from what it is given, and `publicView` does not show it to the page. `upsert` and `bulkUpdate` also compare `agreedTo(connection)` (the same fields, minus the certificate) before and after every change and delete `shareOk` when it differs. Without that, an agreement to a *writable* share would sit in the file after you made the share read-only, and a page that switched it back would find it still valid.
 * **The name in the dialog is the name that is dialled.** Name lookups quietly treat look-alike and invisible characters as ordinary ones (`ℓocalhost` reaches `localhost`), and a name with one Cyrillic letter is a different server that reads the same. A host that is not plain ASCII is therefore not shared with at all. The account is shown through `plain` (in `share.js`), which replaces anything that is not a visible ASCII character, so it cannot add lines to the dialog or run right to left.
-* Every folder is pinned again here (`pinAll`) and must still *be* its saved path. If a folder in a path has been replaced by a link since you agreed, its real path differs and the session refuses to open. The numbers from this pin travel with the share to `guacd.js`, which checks them against what Docker mounted.
+* Every folder is pinned again here (`pinAll`) and must still *be* its saved path. If a folder in a path has been replaced by a link since you agreed, its real path differs and the session refuses to open. The numbers from this pin travel with the share to `sharebox.js`, which checks them against what Docker mounted.
 * The answer counts only for what the dialog showed. A system dialog takes time, and the connection could be saved or bulk-edited while it is open; if it is no longer the same object with the same hash, nothing is shared.
 * `shareFor` runs after the certificate check, so "this server" means the one whose identity was just verified.
 
@@ -3350,7 +3358,7 @@ Everything below appears somewhere in this codebase.
 | `!!x` | convert to boolean | `hasPassword: !!password` |
 | `{ [key]: v }` | computed property name | `{ [by]: value }` |
 | `async` / `await` | write Promise-based code top to bottom | `const res = await window.bp.open(...)` |
-| `new Promise((resolve, reject) => …)` | turn callback code into a Promise | `docker()` in `guacd.js` |
+| `new Promise((resolve, reject) => …)` | turn callback code into a Promise | `docker()` in `docker.js` |
 | `x.then(fn)` | run `fn` when Promise `x` resolves | `app.whenReady().then(() => …)` |
 | `try { } catch (e) { }` | handle errors | `store.load` |
 | `/regex/` | regular expression | `q.split(/\s+/)` |

@@ -24,6 +24,8 @@
       "store.js",
       "guacd.js",
       "certificate.js",
+      "sharebox.js",
+      "docker.js",
       "pagefilter.js",
       "share.js",
       "updater.js",
