@@ -86,7 +86,8 @@ banana-phone/
 ├── layout.test.js      tests for renderer/layout.mjs
 ├── scripts/
 │   ├── check-walkthrough.js   CI check that this document matches the code
-│   ├── ui.e2e.js       end-to-end test: drives the real app's window (tabs, splits, dialogs)
+│   ├── ui.e2e.js       end-to-end test of the real app's window (tabs, splits, dialogs)
+│   ├── ui-driver.js    what that test drives the app with: start it, click, type, wait
 │   ├── share.itest.js  integration test for shared folders: real Docker, guacd and an RDP server
 │   └── make-banana-gif.py     rebuilds the typing-banana GIF from its source video (not part of the app)
 ├── .github/workflows/ci.yml   runs the tests and that check on every push / PR
@@ -3078,6 +3079,8 @@ Every CDP message is JSON with an `id`. The reply carries the same `id`, which i
   const call = (method, params = {}) => new Promise((resolve, reject) => {
     const id = ++n;
 ```
+
+This is all in `scripts/ui-driver.js`; the steps themselves are in `ui.e2e.js`. `launch()` returns an `app` object with everything a step needs, down to `app.menu(target, item)`, which right-clicks something and picks from the menu, and `app.fill(fields)`, which fills in the edit dialog.
 
 The test then uses three kinds of call:
 

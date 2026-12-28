@@ -10,7 +10,7 @@ Counts are from `npm test` on 2026-11-25 (42 passed, with `share.test.js`) and f
 | Remote desktop | `guacd.test.js` | 17 |
 | Split tree | `layout.test.js` | 6 (added with nested splits; not in the counts above) |
 | Updates | `updater.test.js` | 8 (added with in-app updates; not in the counts above) |
-| UI end-to-end | `scripts/ui.e2e.js` | 1 test with 20 steps |
+| UI end-to-end | `scripts/ui.e2e.js` | 5, the first with 24 steps |
 
 ## How to run
 
@@ -90,7 +90,9 @@ These test `updater.js` with a stand-in for GitHub and temporary files. Nothing 
 | install changes nothing when the download is wrong, cut short, too long, refused or stalls | In all five cases the old file is untouched and the half-finished one is removed. |
 | relaunch waits for the old process to end, then starts the file with its arguments as they are | The new version starts only after the old one has ended, and odd characters in names and options are safe. |
 
-## UI end-to-end suite (`scripts/ui.e2e.js`, 1 test, 20 steps)
+## UI end-to-end suite (`scripts/ui.e2e.js`, 5 tests, the first with 24 steps)
+
+Starting the app, clicking and typing are in `scripts/ui-driver.js`; the tests are in `ui.e2e.js`.
 
 One test, "tabs, splits, gutter and dialogs", starts the real app with an empty throwaway profile and drives it through the Chrome DevTools Protocol with mouse and keyboard events. The 20 steps run in order and share one app, so a failing step can make later ones fail too.
 
