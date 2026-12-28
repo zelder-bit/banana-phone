@@ -1,5 +1,5 @@
 // Pieces of interface that know nothing about connections, tabs or sessions: making elements, messages,
-// the right-click menu, the box that asks for a name, and drag and drop. Every part of the page uses them.
+// the right-click menu, the box that asks for a name, and drag and drop. Any part of the page may use them.
 
 export const $ = (s) => document.querySelector(s);
 export const el = (tag, props = {}, ...kids) => {

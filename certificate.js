@@ -54,7 +54,7 @@ function probeRdp(host, port, tlsOptions) {
 
 // A Remote Desktop Gateway is an HTTPS server: the SHA-256 fingerprint ("AB:CD:…") of the certificate it shows.
 // shortcut: no retry for a certificate that only allows RSA key exchange (see rdpFingerprint); add it if a gateway turns up with one.
-// The gateway is dialled by address, as guacd will dial it (see openRemote), so both are shown the same certificate:
+// The gateway is dialled by address, as guacd will dial it (see openRemote in guacd.js), so both are shown the same certificate:
 // a server with several picks one by the name it is asked for, and an address is no name.
 async function tlsFingerprint(host, port) {
   const address = await resolveHost(host);

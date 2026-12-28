@@ -169,7 +169,7 @@ function encryptToken(obj) {
 }
 
 // cert: required for RDP (the result of rdpFingerprint), ignored for VNC.
-// share: the folders to show the RDP server as a drive (see shareName), already checked and agreed to. VNC has no drives.
+// share: the folders to show the RDP server as a drive (see shareName in sharebox.js), already checked and agreed to. VNC has no drives.
 // gateway: for an RDP connection that goes through one, { fingerprint: of the gateway's certificate, password }.
 async function openRemote(conn, password, cert, share, { gateway } = {}) {
   if (conn.protocol !== 'rdp') share = null;

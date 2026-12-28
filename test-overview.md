@@ -79,7 +79,7 @@ These test `certificate.js` with a small fake RDP server and a fake gateway on l
 
 ## Remote desktop suite (`guacd.test.js`, 17 tests)
 
-These test the pieces of `guacd.js` that do not need Docker, and those that do with a stand-in `docker` program. No real RDP or VNC server, and no guacd, is involved.
+These test the pieces of `guacd.js` and `sharebox.js` that do not need Docker, and those that do with a stand-in `docker` program. No real RDP or VNC server, and no guacd, is involved.
 
 | Test | What it proves |
 |---|---|
@@ -109,7 +109,7 @@ Starting the app, clicking and typing are in `scripts/ui-driver.js`; the tests a
 
 One test, "tabs, splits, gutter and dialogs", starts the real app with an empty throwaway profile and drives it through the Chrome DevTools Protocol with mouse and keyboard events. The 24 steps run in order and share one app, so a failing step can make later ones fail too.
 
-All 24 steps use local terminals only. No SSH, RDP or VNC session is opened. The SSH connections that test saves have no host and are never connected to; the saved-commands and tab steps use saved *local terminal* connections.
+All 24 steps use local terminals only. No SSH, RDP or VNC session is opened. The SSH connections that test saves are never connected to; the saved-commands and tab steps use saved *local terminal* connections.
 
 | Step | What it proves |
 |---|---|

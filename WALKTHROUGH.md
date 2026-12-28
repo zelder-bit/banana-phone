@@ -141,7 +141,7 @@ electron .  ──▶ main.js ─┬─ store.js ──▶ renderer/shared.mjs
                                               └─ import ui.js, shared.mjs, layout.mjs, edit.js, bulk.js, update.js,
                                                         terminal.js, which imports xterm, addon-fit, clipboard.js, and
                                                         remote.js, which imports guacamole-common-js, clipboard.js, shared.mjs
-                                                        (all but shared.mjs and layout.mjs also import ui.js)
+                                                        (ui.js is also imported by edit.js, bulk.js, update.js, terminal.js and remote.js)
 ```
 
 `shared.mjs` is the one file both sides load. It holds small pure helpers, `FRUITS` (the fruit pictures), `ICONS` (what a folder icon may be: `crate` plus `FRUITS`), `inFolder` and `parentOf` (the folder-path rules), `account` (which server and account a saved password is for), `matches` (the search rule), `clipboardWord` and `clipboardWays` (what a connection's clipboard choice allows, which `guacd.js` loads too) and `sharingText` (what the page says when a session shares a folder, [§8](#shared-folders-which-folders-and-who-agrees)), so there is one copy of each instead of one in the store and another in the page that could quietly drift apart. The page imports it as an ES module; `store.js` loads it with plain `require()`, which recent Node and Electron allow for an ES module with no top-level `await`.
@@ -1332,7 +1332,7 @@ function remoteSettings(conn, password, cert, share, { gateway } = {}) {
 }
 ```
 
-**Why the app looks up the name, not guacd.** guacd usually runs inside a Docker container, and Docker gives the container only a copy of the host's `/etc/resolv.conf` (the list of DNS servers). Your own machine resolves names through more than that: `/etc/hosts`, mDNS for `.local` names, and DNS servers a VPN sets for particular domains (*split DNS*, e.g. "ask the office DNS server about `*.prod.example.com`"). The container sees none of those, so a private name that works in Remmina or `ping` could fail in guacd. `resolveHost` looks the name up in the app, through the same system resolver every other program uses (`dns.promises.lookup` calls the C library's `getaddrinfo`), and hands guacd the address instead.
+**Why the app looks up the name, not guacd** (`resolveHost`, in `certificate.js`)**.** guacd usually runs inside a Docker container, and Docker gives the container only a copy of the host's `/etc/resolv.conf` (the list of DNS servers). Your own machine resolves names through more than that: `/etc/hosts`, mDNS for `.local` names, and DNS servers a VPN sets for particular domains (*split DNS*, e.g. "ask the office DNS server about `*.prod.example.com`"). The container sees none of those, so a private name that works in Remmina or `ping` could fail in guacd. `resolveHost` looks the name up in the app, through the same system resolver every other program uses (`dns.promises.lookup` calls the C library's `getaddrinfo`), and hands guacd the address instead.
 
 * `{ ...conn, ...names }` makes a copy of the connection with `host` replaced by its address (the *spread* syntax), so the saved connection keeps its name. Through a gateway it is the gateway's name that is replaced instead, see [below](#through-a-remote-desktop-gateway).
 * `{ gateway } = {}` as the last parameter takes an object of options and picks `gateway` out of it; `= {}` lets callers leave it out altogether.
@@ -1413,7 +1413,7 @@ const gatewayOf = (c) => (c.gatewayHost ? `${c.gatewayHost}:${store.gatewayPort(
 const rdpId = (c) => (c.gatewayHost ? `rdgw ${gatewayOf(c)}` : `rdp ${c.host}:${c.port || 3389}`);
 ```
 
-`rdpId` is the name a certificate is remembered under in `known_hosts.json`. For a gateway connection it names the gateway, so several servers behind one gateway share one remembered certificate, and **Forget saved key** forgets the gateway's.
+`rdpId` (in `knownhosts.js`, like `gatewayOf`) is the name a certificate is remembered under in `known_hosts.json`. For a gateway connection it names the gateway, so several servers behind one gateway share one remembered certificate, and **Forget saved key** forgets the gateway's.
 
 guacd is then given both fingerprints (in `remoteSettings`):
 
