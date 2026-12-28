@@ -76,7 +76,7 @@ These test `updater.js` with a stand-in for GitHub and temporary files. Nothing 
 | latest reads the release, builds the address itself, and offers no file it could not check | The download address never comes from the answer, and a release without the AppImage or its digest has nothing to install. |
 | latest says in words why it failed | Being offline, asking GitHub too often and a GitHub error each give a clear message. |
 | running: only an AppImage this very program was started from may be replaced | Another program's AppImage is never touched, a link to the AppImage is followed, and a deleted one is noticed. |
-| install replaces the file under its old name, runnable, and reports progress | The new file has the old name and permissions, and nothing is left beside it. |
+| install replaces the file under its old name, runnable, and reports progress | The new file has the old name and permissions, and nothing is left beside it: what a killed launch left is removed, another running copy's download is not. |
 | install changes nothing when the download is wrong, cut short, too long, refused or stalls | In all five cases the old file is untouched and the half-finished one is removed. |
 | relaunch waits for the old process to end, then starts the file with its arguments as they are | The new version starts only after the old one has ended, and odd characters in names and options are safe. |
 

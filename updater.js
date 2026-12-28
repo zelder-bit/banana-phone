@@ -53,7 +53,18 @@ function running({ APPIMAGE, APPDIR }, execPath) {
   } catch { return { why: 'The AppImage banana-phone was started from has been moved or deleted. Get the new version from the releases page.' }; }
 }
 
-const partOf = (target) => path.join(path.dirname(target), `.${path.basename(target)}.update`);
+// Named after the process that writes it: a second banana-phone (another profile) may be updating the same AppImage.
+const partOf = (target, pid = process.pid) => path.join(path.dirname(target), `.${path.basename(target)}.${pid}.update`);
+const runs = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } }; // signal 0 only asks
+
+// Removes what launches that were killed during a download left beside `target`.
+function sweep(target) {
+  const dir = path.dirname(target), start = `.${path.basename(target)}.`;
+  for (const f of fs.readdirSync(dir)) {
+    const pid = f.startsWith(start) && /^(\d+)\.update$/.exec(f.slice(start.length))?.[1];
+    if (pid && (Number(pid) === process.pid || !runs(Number(pid)))) fs.rmSync(path.join(dir, f), { force: true });
+  }
+}
 
 // Downloads `file` next to `target`, checks it, and only then renames it over `target`. A rename is all or
 // nothing, and the running app keeps reading the old file, which the system keeps until it quits.
@@ -68,7 +79,7 @@ async function install(fetch, file, target, progress = () => {}, stall = STALL) 
     alive();
     const res = await fetch(file.url, { signal: stop.signal });
     if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-    fs.rmSync(part, { force: true }); // left by a launch that was killed
+    sweep(target);
     out = await fs.promises.open(part, 'wx', 0o600);
     const hash = crypto.createHash('sha256');
     let got = 0;

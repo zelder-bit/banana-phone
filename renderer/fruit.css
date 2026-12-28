@@ -82,6 +82,7 @@ input:focus, select:focus { outline: none; border-color: var(--orange); }
 }
 .search-pill:hover { border-color: var(--peel); }
 .top-right { margin-left: auto; display: flex; align-items: center; gap: 6px; }
+@media (max-width: 900px) { .top:has(#update:not([hidden])) :is(.brand-anim, .search-pill span) { display: none; } } /* room for the Update button */
 
 /* layout */
 .app { flex: 1; display: flex; min-height: 0; }

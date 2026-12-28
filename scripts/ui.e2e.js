@@ -880,6 +880,21 @@ test('update: found, refused when damaged, installed, and started after a restar
   await github('99.0.0', next.replace('echo', 'evil'));
   await app.click('#version');
   await app.waitFor(`${text('#update-go')} === 'Update' && !document.querySelector("#update").hidden`);
+  await app.click('#update-dlg [data-cancel]');
+
+  // The button leaves room for the others, also in the smallest window.
+  await app.main(`require('electron').BrowserWindow.getAllWindows()[0].setSize(720, 480)`);
+  await app.waitFor('innerWidth <= 720');
+  assert.ok(await app.eval('document.querySelector("#theme").getBoundingClientRect().right <= innerWidth'), 'the last button of the top bar is inside the window');
+
+  // A look that fails is tried again as a look, not as an install, though an update is known.
+  await app.main(`require('electron').net.fetch = async () => { throw new Error('offline'); }`);
+  await app.click('#version');
+  await app.waitFor(`/Could not reach GitHub/.test(${text('#update-text')}) && ${text('#update-go')} === 'Try again'`);
+  await github('99.0.0', next.replace('echo', 'evil'));
+  await app.click('#update-go');
+  await app.waitFor(`${text('#update-go')} === 'Update'`);
+
   await app.click('#update-go');
   await app.waitFor(`/nothing was changed/.test(${text('#update-text')}) && ${text('#update-go')} === 'Try again'`);
   assert.strictEqual(fs.readFileSync(target, 'utf8'), 'old');

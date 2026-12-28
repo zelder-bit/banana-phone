@@ -817,7 +817,7 @@ The work is in `updater.js`, which knows nothing about Electron, so `updater.tes
 
 Programs inherit environment variables. If you run banana-phone from source in the terminal of an editor that is itself an AppImage, `APPIMAGE` names the *editor*, and an update would overwrite it. So the running program must lie inside `APPDIR`.
 
-**3. Install.** `install` downloads to a hidden file next to the AppImage and checks its size and digest, and only then does this:
+**3. Install.** `install` downloads to a hidden file next to the AppImage, named after this process so that a second copy (another profile) updating at the same time has its own, and checks its size and digest, and only then does this:
 
 ```js
     fs.renameSync(part, target);

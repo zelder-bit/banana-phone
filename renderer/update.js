@@ -10,18 +10,19 @@ export function updates({ $, el, errText, openSessions }) {
   let state = null; // main's updateView
   let checking = false;
   let error = '';
+  let again = null; // what failed with it, for Try again
 
   // What the dialog says and what its main button does, for the state things are in.
   function now() {
     const { current, latest, why, installing, progress, ready } = state;
     if (ready) {
       const n = openSessions();
-      return { title: `banana-phone ${ready} is installed`, go: 'Restart now', run: () => step(bp.updateRestart), bad: !!error,
+      return { title: `banana-phone ${ready} is installed`, go: 'Restart now', run: restart, bad: !!error,
         text: error || `It starts the next time you open banana-phone, or now if you restart.${n ? `\nRestarting closes your ${n === 1 ? 'open session' : `${n} open sessions`}.` : ''}` };
     }
     if (installing) return { title: `Downloading banana-phone ${latest?.version || ''}`, bar: progress, text: `${Math.floor(progress * 100)}%. You can close this and keep working.` };
     if (checking) return { title: 'Updates', text: 'Looking for updates…' };
-    if (error) return { title: 'Updates', text: error, bad: true, go: 'Try again', run: latest ? install : check };
+    if (error) return { title: 'Updates', text: error, bad: true, go: 'Try again', run: again };
     if (!latest) return { title: 'Updates', text: `banana-phone ${current} is the newest version.` };
     const title = `banana-phone ${latest.version} is out`, mine = `You have ${current}.`;
     if (why) return { title, text: `${mine} ${why}`, changes: latest.changes };
@@ -47,16 +48,18 @@ export function updates({ $, el, errText, openSessions }) {
   }
 
   // Asks main for something and shows what came of it, an error included.
-  async function step(ask) {
+  async function step(ask, self) {
     error = '';
+    again = self;
     draw();
     try { state = (await ask()) || state; }
     catch (e) { error = errText(e); state = await bp.updateState(); }
     checking = false;
     draw();
   }
-  function check() { checking = true; return step(bp.updateCheck); }
-  function install() { Object.assign(state, { installing: true, progress: 0 }); return step(bp.updateInstall); }
+  function check() { checking = true; return step(bp.updateCheck, check); }
+  function install() { Object.assign(state, { installing: true, progress: 0 }); return step(bp.updateInstall, install); }
+  function restart() { return step(bp.updateRestart, restart); }
 
   function open() {
     $('#update-auto').checked = auto();
@@ -77,7 +80,7 @@ export function updates({ $, el, errText, openSessions }) {
     if (!auto() || checking || state.installing || state.ready) return;
     checking = true; // a dialog opened meanwhile says so
     try { state = await bp.updateCheck(); error = ''; }
-    catch (e) { if (!state.latest) error = errText(e); } // shown only if that dialog is open: the next click on the version looks again
+    catch (e) { if (!state.latest) { error = errText(e); again = check; } } // shown only if that dialog is open: the next click on the version looks again
     checking = false;
     draw();
   }

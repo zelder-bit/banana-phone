@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const updater = require('./updater');
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
@@ -69,12 +69,15 @@ test('install replaces the file under its old name, runnable, and reports progre
   const { dir, target } = sandbox(t);
   const seen = [];
   const body = new ReadableStream({ start(c) { c.enqueue(NEW.subarray(0, 5)); c.enqueue(NEW.subarray(5)); c.close(); } });
-  fs.writeFileSync(updater.partOf(target), 'left by a launch that was killed');
+  const gone = spawnSync('true').pid;
+  fs.writeFileSync(updater.partOf(target, gone), 'left by a launch that was killed');
+  const other = updater.partOf(target, process.ppid); // another copy's download, still under way
+  fs.writeFileSync(other, 'theirs');
   await updater.install(answers(body), { url: 'x', size: NEW.length, sha256: sha(NEW) }, target, (p) => seen.push(p));
   assert.deepStrictEqual(fs.readFileSync(target), NEW);
   assert.strictEqual(fs.statSync(target).mode & 0o777, 0o755);
   assert.deepStrictEqual(seen, [5 / NEW.length, 1]);
-  assert.deepStrictEqual(fs.readdirSync(dir), [path.basename(target)], 'nothing is left beside it');
+  assert.deepStrictEqual(fs.readdirSync(dir), [path.basename(other), path.basename(target)], 'only the other copy\'s download is left beside it');
 });
 
 test('install changes nothing when the download is wrong, cut short, too long, refused or stalls', async (t) => {
