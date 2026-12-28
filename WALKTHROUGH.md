@@ -68,7 +68,8 @@ Two rules shape the whole design:
 ```
 banana-phone/
 ├── package.json        dependencies, npm scripts, AppImage settings
-├── main.js             Electron main process: window, IPC handlers, SSH, local shells
+├── main.js             Electron main process: window, IPC handlers, dialogs
+├── shells.js           terminal sessions: SSH and local shells
 ├── preload.js          exposes a safe `window.bp` API to the page
 ├── store.js            load/save connections.json, search, bulk update (pure logic)
 ├── knownhosts.js       known_hosts.json: the host keys and certificates trusted so far
@@ -123,11 +124,14 @@ banana-phone/
 Who loads whom:
 
 ```
-electron .  ──▶ main.js ──require──▶ store.js ──require──▶ renderer/shared.mjs   (knownhosts.js requires store.js too, to write its file)
-                  │      └─require──▶ knownhosts.js, guacd.js, sharebox.js, certificate.js, share.js, updater.js, ssh2, node-pty
-                  │                      │      └─require──▶ docker.js
-                  │                      └─require──▶ docker.js, sharebox.js, certificate.js, pagefilter.js
-                  │                   (guacd.js and share.js require shared.mjs too, for the gateway's port)
+electron .  ──▶ main.js ─┬─ store.js ──▶ renderer/shared.mjs
+                  │      ├─ knownhosts.js ──▶ store.js
+                  │      ├─ shells.js ──▶ ssh2, node-pty, knownhosts.js
+                  │      ├─ share.js ──▶ renderer/shared.mjs
+                  │      ├─ guacd.js ──▶ guacamole-lite, pagefilter.js, docker.js, sharebox.js, certificate.js, renderer/shared.mjs
+                  │      ├─ sharebox.js ──▶ docker.js
+                  │      ├─ certificate.js
+                  │      └─ updater.js
                   │
                   └─ new BrowserWindow({ preload: preload.js })
                            │
@@ -443,8 +447,6 @@ The edit dialog says what will happen. Its password box shows `(unchanged)` or `
 
 ```js
 const { app, BrowserWindow, ipcMain, safeStorage, Menu, dialog, clipboard, net, shell } = require('electron');
-const { Client } = require('ssh2');
-const pty = require('node-pty');
 const store = require('./store');
 const guacd = require('./guacd');
 
@@ -574,6 +576,12 @@ The page sends the new password in plain text over IPC (it lives in your own pro
 
 ### SSH sessions
 
+SSH and local shells are in `shells.js`. `main.js` hands it what it needs, the way `app.js` does for the page's files:
+
+```js
+const { openSsh, openLocal } = shells({ send, sessions, dec, trust: (id, fp) => knownhosts.trust(HOSTS, id, fp), confirmChanged });
+```
+
 ```js
 function openSsh(id, conn, cols, rows, start) {
   const client = new Client();
@@ -650,7 +658,7 @@ function trust(file, id, fp) {
 ```js
     hostVerifier: (fp, verify) => {
       let saved;
-      try { saved = knownhosts.trust(HOSTS, hostId, fp); } catch (e) { out(`\x1b[31m${e.message}\x1b[0m\r\n`); return verify(false); }
+      try { saved = trust(hostId, fp); } catch (e) { out(`\x1b[31m${e.message}\x1b[0m\r\n`); return verify(false); }
       if (!saved) out(`\x1b[33mNew host key for ${hostId} saved (SHA256 ${fp}).\x1b[0m\r\n`);
       if (!saved || saved === fp) return verify(true);
 ```

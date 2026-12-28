@@ -1,23 +1,24 @@
 # What banana-phone tests, and what it does not
 
 This page lists every automated test and check in the repository, in plain words, so you can see the gaps.
-Counts are from `npm test` on 2026-11-25 (42 passed, with `share.test.js`) and from reading `scripts/ui.e2e.js`, as of the Send Ctrl+Alt+Del change.
+Counts are from `npm test` on 2026-12-28 (80 passed) and from `scripts/ui.e2e.js`.
 
 | Suite | File | Tests |
 |---|---|---|
-| Store | `store.test.js` | 19 |
+| Store | `store.test.js` | 29 |
+| Shared folders: the rules | `share.test.js` | 10 |
 | Certificates | `certificate.test.js` | 6 |
 | Known servers | `knownhosts.test.js` | 4 |
 | Remote desktop | `guacd.test.js` | 17 |
-| Split tree | `layout.test.js` | 6 (added with nested splits; not in the counts above) |
-| Updates | `updater.test.js` | 8 (added with in-app updates; not in the counts above) |
+| Split tree | `layout.test.js` | 6 |
+| Updates | `updater.test.js` | 8 |
 | UI end-to-end | `scripts/ui.e2e.js` | 6, the first with 24 steps |
 
 ## How to run
 
 | Command | What it runs | Needs | Run by CI? |
 |---|---|---|---|
-| `npm test` | `node --test`: `store.test.js` and `guacd.test.js` (42 tests). It does not pick up `scripts/ui.e2e.js`. | Node only, plus `openssl` on the PATH (the fake RDP server makes a certificate with it). No display, no Electron, no Docker. | Yes: CI `test` job, and the Release `build` job before the AppImage is built. |
+| `npm test` | `node --test`: every `*.test.js` file (80 tests). It does not pick up `scripts/ui.e2e.js`. | Node only, plus `openssl` on the PATH (the fake RDP server makes a certificate with it). No display, no Electron, no Docker. | Yes: CI `test` job, and the Release `build` job before the AppImage is built. |
 | `npm run test:electron` | `certificate.test.js` and `guacd.test.js` again, inside Electron's own Node (`ELECTRON_RUN_AS_NODE=1`). This matters because Electron's TLS library is stricter than Node's. | The Electron binary, and `openssl`. No display. | Yes: CI `ui` job. |
 | `npm run test:ui` | `scripts/ui.e2e.js`: starts the real app with a throwaway profile and drives it. | Electron, node-pty built for Electron (`npm ci` without `--ignore-scripts`), and a display (CI uses `xvfb-run -a`). No Docker. | Yes: CI `ui` job, with a 10 minute limit. Not run by the Release job. |
 | `npm run check:walkthrough` (or `node scripts/check-walkthrough.js`) | Checks that `WALKTHROUGH.md` still matches the code. | Node only. | Yes: CI `test` job and Release `build` job. |
@@ -25,7 +26,7 @@ Counts are from `npm test` on 2026-11-25 (42 passed, with `share.test.js`) and f
 
 CI (`ci.yml`) runs on pushes to `main` and on pull requests. The Release workflow (`release.yml`) runs on `v*` tags and also checks that the tag matches the version in `package.json`.
 
-## Store suite (`store.test.js`, 19 tests)
+## Store suite (`store.test.js`, 29 tests)
 
 These test `store.js` directly on plain data and temporary files. No Electron, no keyring: passwords here are stand-in strings such as `'ENC'`.
 

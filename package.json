@@ -23,6 +23,7 @@
       "preload.js",
       "store.js",
       "knownhosts.js",
+      "shells.js",
       "guacd.js",
       "certificate.js",
       "sharebox.js",
