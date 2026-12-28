@@ -11,7 +11,7 @@ Counts are from `npm test` on 2026-11-25 (42 passed, with `share.test.js`) and f
 | Remote desktop | `guacd.test.js` | 17 |
 | Split tree | `layout.test.js` | 6 (added with nested splits; not in the counts above) |
 | Updates | `updater.test.js` | 8 (added with in-app updates; not in the counts above) |
-| UI end-to-end | `scripts/ui.e2e.js` | 5, the first with 24 steps |
+| UI end-to-end | `scripts/ui.e2e.js` | 6, the first with 24 steps |
 
 ## How to run
 
@@ -102,13 +102,13 @@ These test `updater.js` with a stand-in for GitHub and temporary files. Nothing 
 | install changes nothing when the download is wrong, cut short, too long, refused or stalls | In all five cases the old file is untouched and the half-finished one is removed. |
 | relaunch waits for the old process to end, then starts the file with its arguments as they are | The new version starts only after the old one has ended, and odd characters in names and options are safe. |
 
-## UI end-to-end suite (`scripts/ui.e2e.js`, 5 tests, the first with 24 steps)
+## UI end-to-end suite (`scripts/ui.e2e.js`, 6 tests, the first with 24 steps)
 
 Starting the app, clicking and typing are in `scripts/ui-driver.js`; the tests are in `ui.e2e.js`.
 
 One test, "tabs, splits, gutter and dialogs", starts the real app with an empty throwaway profile and drives it through the Chrome DevTools Protocol with mouse and keyboard events. The 24 steps run in order and share one app, so a failing step can make later ones fail too.
 
-All steps use local terminals only. No SSH, RDP or VNC session is opened. The SSH connections the test saves have no host and are never connected to; the saved-commands and tab steps use saved *local terminal* connections.
+All 24 steps use local terminals only. No SSH, RDP or VNC session is opened. The SSH connections that test saves have no host and are never connected to; the saved-commands and tab steps use saved *local terminal* connections.
 
 | Step | What it proves |
 |---|---|
@@ -135,9 +135,11 @@ All steps use local terminals only. No SSH, RDP or VNC session is opened. The SS
 
 A separate test, **Save and connect: a new connection, an edited one, and a refused save**, makes a local terminal connection with that button (saved once, opened in a tab), edits it the same way (still one connection, and a second tab under the new name), checks that Enter only saves, and checks that a save the app refuses opens no tab.
 
-A separate test, **typing exit closes the session's pane, and the tab with its last one**, opens two local terminals in one tab and types `exit` into each. The first `exit` closes only that pane; the second closes the tab too. That is the "you ended it, so it closes" path; the "ended in error, so the message stays" path and RDP sign-out need a real SSH or Windows server and are checked by hand.
+A separate test, **typing exit closes the session's pane, and the tab with its last one**, opens two local terminals in one tab and types `exit` into each. The first `exit` closes only that pane; the second closes the tab too. That is the "you ended it, so it closes" path; the "ended in error, so the message stays" path is in the SSH test below, and RDP sign-out needs a real Windows server and is checked by hand.
 
-A third, **update: found, refused when damaged, installed, and started after a restart**, goes the whole way to a new version with a stand-in for GitHub and a small script as the new AppImage.
+Another, **SSH: signs in, runs on start, types, follows the size, and asks when the host key changes**, connects to a small SSH server the test starts on this computer. It checks that the saved password signs in, that a new host key is announced and saved, that a "Run on start" command and what you type arrive, that the server hears of a new size, that `exit` closes the pane, and that a refused sign-in stays on screen. Then the server comes back with another key: Cancel refuses it before the password is sent, Trust connects, and the next time it is not asked about. The keyring and the dialog are stand-ins.
+
+The last, **update: found, refused when damaged, installed, and started after a restart**, goes the whole way to a new version with a stand-in for GitHub and a small script as the new AppImage.
 
 The two drag steps do not use a real mouse drag. Real mouse drags sent through DevTools do not start HTML drag-and-drop, so the test fires synthetic `dragstart`, `dragover` and `drop` events on the row and the folder. It proves the drop handling works, not that a real mouse drag starts one. (The two gutter steps do use real mouse events.)
 
@@ -166,20 +168,19 @@ It says nothing about whether the code works.
 
 ### SSH
 
-- Connecting to an SSH server at all: not tested at all.
-- Password login: not tested at all.
+Password login, trust on first use and a changed host key are tested against a stand-in server (the SSH test above). Not tested:
+
+- The words and the default button of the "host key changed" dialog: the test replaces the dialog.
 - Key file login, including `~` in the path, the passphrase, and the error for an unreadable key: not tested at all.
 - SSH agent login: not tested at all.
 - Keyboard-interactive login, and that a key passphrase is never sent to the server as an answer: not tested at all.
-- Host key trust on first use (the "New host key saved" line): not tested at all.
-- The "host key changed" dialog, with Cancel as the default and Trust saving the new key: not tested at all.
-- An unreadable `known_hosts.json` refusing to connect instead of trusting everything anew: not tested at all.
-- "Forget saved key" in the connection menu, for SSH and RDP: not tested at all.
-- Saved commands on SSH: "Run on start", and a command picked from the sidebar with no session open, are typed by main once the shell is ready; keys typed before that are dropped: not tested at all (only local terminals are tested).
+- An unreadable `known_hosts.json` refusing to connect instead of trusting everything anew: logic tested (`knownhosts.test.js`), connection not.
+- "Forget saved key" in the connection menu, for SSH and RDP: logic tested (`knownhosts.test.js`), menu not.
+- Saved commands on SSH: a command picked from the sidebar with no session open, and that keys typed before the shell is ready are dropped: not tested ("Run on start" is).
 
 ### RDP and VNC
 
-- The RDP certificate trust on first use and the "certificate changed" dialog: logic tested, UI not (the fingerprint probe and the pinned settings are tested; the trust store and dialog are not).
+- The RDP certificate trust on first use and the "certificate changed" dialog: logic tested, UI not (the fingerprint probe, the pinned settings and the trust store are tested; the dialog is not).
 - Any real RDP or VNC session through guacd and Docker: not tested at all.
 - Starting guacd, reusing a running container of the right image, replacing one of the wrong image, restarting after the container dies, and stopping it on quit only if this launch started it: not tested at all.
 - The "Docker is not installed" message: tested together with the installed guacd (`guacd.test.js`, "without Docker…"), with a stand-in `guacd` program.

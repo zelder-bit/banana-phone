@@ -3131,6 +3131,8 @@ The connection to DevTools uses the `WebSocket` class that Node has built in sin
 
 If the app crashes, `ws.onclose` rejects every request still waiting, so the test fails at once with a clear message instead of hanging. `cleanup()` kills the app, **waits for it to exit**, and only then deletes the throwaway profile. Electron still writes to it while shutting down, so deleting first would leave files behind.
 
+Another test, also with an app of its own, is about SSH. It starts a small SSH server with `ssh2`, the library the app connects with, and signs in to it: a new host key is saved, the "Run on start" command and the keys you press arrive, a refused password stays on screen, and a server that comes back with another key is refused until you trust it.
+
 One more test is about updates, from finding one to running it. Through `app.main` it replaces `net.fetch` with a stand-in for GitHub and makes the app believe it runs from an AppImage in a temporary folder. It checks that a copy run from source is only pointed to the releases page, that the same version is not offered, that a damaged download changes nothing, that a good one replaces the file, and that **Restart now** ends the app and starts the new file (here a small script that leaves a mark).
 
 ### Keeping this document honest

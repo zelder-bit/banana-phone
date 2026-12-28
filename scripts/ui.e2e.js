@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { Server, utils } = require('ssh2');
 const { launch, sleep, SHIFT, count, visiblePanes, size, connRow, activeTab } = require('./ui-driver');
 
 test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
@@ -733,6 +734,86 @@ test('typing exit closes the session\'s pane, and the tab with its last one', as
   await app.click('.xterm');
   await exit();
   await app.waitFor(`${count('.tab')} === 0 && ${count('.xterm')} === 0`);
+});
+
+// A stand-in SSH server with a host key of its own. `seen` collects what the app asked for and typed.
+function fakeSsh(port = 0) {
+  const seen = { users: [], sizes: [], typed: '' };
+  const server = new Server({ hostKeys: [utils.generateKeyPairSync('ed25519').private] }, (client) => {
+    client.on('error', () => {}); // the app hangs up on a key it does not trust
+    client.on('authentication', (ctx) => {
+      if (ctx.method !== 'password' || ctx.password !== 'not-a-real-one') return ctx.reject(['password']);
+      seen.users.push(ctx.username);
+      ctx.accept();
+    });
+    client.on('session', (accept) => {
+      const session = accept();
+      const size = (accept, _reject, { cols, rows }) => { accept?.(); seen.sizes.push([cols, rows]); };
+      session.on('pty', size).on('window-change', size).on('shell', (accept) => {
+        const shell = accept();
+        shell.write('welcome\r\n');
+        shell.on('data', (d) => {
+          seen.typed += d;
+          if (seen.typed.endsWith('exit\r')) { shell.exit(0); shell.end(); }
+        });
+      });
+    });
+  });
+  return new Promise((r) => server.listen(port, '127.0.0.1', () => r({ server, seen, port: server.address().port })));
+}
+
+test('SSH: signs in, runs on start, types, follows the size, and asks when the host key changes', { timeout: 60000 }, async (t) => {
+  const first = await fakeSsh();
+  t.after(() => first.server.close());
+  const conn = (name, password) => ({ id: name, name, protocol: 'ssh', host: '127.0.0.1', port: first.port, username: 'me', password: Buffer.from('x' + password).toString('base64') });
+  const app = await launch({ ordered: true, connections: [{ ...conn('box', 'not-a-real-one'), commands: [{ name: 'hello', cmd: 'echo hello', onStart: true }] }, conn('wrong', 'something-else')] });
+  t.after(() => app.close());
+  // The same stand-in for the keyring as above; and one for the dialog about a changed key: `answer` is the button pressed.
+  await app.main(`Object.assign(require('electron').safeStorage, { decryptString: (b) => b.toString().slice(1) })`);
+  const answer = (button) => app.main(`require('electron').dialog.showMessageBox = async () => ({ response: ${button} })`);
+  const open = (name) => app.eval(`${connRow(name)}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  const says = (text) => app.waitFor(`document.querySelector('.split:not([hidden]) .xterm-rows')?.textContent.replace(/\\s+/g, ' ').includes(${JSON.stringify(text)})`);
+  const until = async (what, ok) => { for (const end = Date.now() + 10000; !ok(); await sleep(50)) assert.ok(Date.now() < end, `timed out: ${what}`); };
+
+  await open('box');
+  await says('New host key');
+  await says('welcome');
+  await until('the command that runs on start', () => first.seen.typed === 'echo hello\r');
+  assert.deepStrictEqual(first.seen.users, ['me']);
+  const [cols] = first.seen.sizes[0];
+  await app.click('#new-term', SHIFT); // half the room
+  await until('the new size', () => first.seen.sizes.at(-1)[0] < cols);
+  await app.click('.split:not([hidden]) .xterm');
+  await app.type('exit');
+  await app.key('Enter', 'Enter', 13);
+  await app.waitFor(`${visiblePanes} === 1`); // the shell ended by itself: its pane goes
+  assert.strictEqual(first.seen.typed, 'echo hello\rexit\r');
+  await app.click('.tab.active .x');
+
+  // A refused sign-in stays, so that it can be read.
+  await open('wrong');
+  await says('All configured authentication methods failed');
+  await says('session ended');
+  await app.click('.tab.active .x');
+
+  // Another key at the same address: asked about, refused with Cancel, and taken only when you say so.
+  await new Promise((r) => first.server.close(r));
+  const second = await fakeSsh(first.port);
+  t.after(() => second.server.close());
+  await answer(0);
+  await open('box');
+  await says('has CHANGED');
+  await says('Not trusted: connection refused');
+  assert.deepStrictEqual(second.seen.users, [], 'the password was not sent');
+  await app.click('.tab.active .x');
+  await answer(1);
+  await open('box');
+  await says('Trusted the new host key');
+  await says('welcome');
+  await app.click('.tab.active .x');
+  await answer(0); // and now it is the known one: not asked about again
+  await open('box');
+  await says('welcome');
 });
 
 // The whole way to a new version, with a stand-in for GitHub and a small script as "the new AppImage".
