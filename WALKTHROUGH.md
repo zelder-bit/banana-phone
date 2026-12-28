@@ -100,8 +100,10 @@ banana-phone/
 └── renderer/           everything the window shows
     ├── index.html      layout and dialogs
     ├── fruit.css       theme (light "orchard" and dark "night grove")
-    ├── app.js          the page: sidebar, tabs and panes, terminals, dialogs
+    ├── app.js          the page: sidebar, tabs and panes, terminals, quick search
     ├── ui.js           small pieces of interface every part uses: elements, messages, menu, drag and drop
+    ├── edit.js         the edit dialog: a new connection, or changes to a saved one
+    ├── bulk.js         the bulk edit dialog
     ├── remote.js       remote desktop panes (RDP, VNC through Guacamole) and their menu actions
     ├── update.js       the Update button, the version in the sidebar, and the update dialog
     ├── clipboard.js    copy/paste between this computer and remote desktops
@@ -125,9 +127,9 @@ electron .  ──▶ main.js ──require──▶ store.js ──require─�
                                      ├─ <link> fruit.css, xterm.css
                                      └─ <script type="module"> app.js
                                               └─ import xterm, addon-fit, ui.js, clipboard.js,
-                                                        shared.mjs, layout.mjs, update.js, remote.js
-                                                                                  └─ import guacamole-common-js, ui.js,
-                                                                                            clipboard.js, shared.mjs
+                                                        shared.mjs, layout.mjs, edit.js, bulk.js, update.js, remote.js
+                                                                                                      └─ import guacamole-common-js, ui.js,
+                                                                                                                clipboard.js, shared.mjs
 ```
 
 `shared.mjs` is the one file both sides load. It holds small pure helpers, `FRUITS` (the fruit pictures), `ICONS` (what a folder icon may be: `crate` plus `FRUITS`), `inFolder` and `parentOf` (the folder-path rules), `account` (which server and account a saved password is for), `matches` (the search rule), `clipboardWord` and `clipboardWays` (what a connection's clipboard choice allows, which `guacd.js` loads too) and `sharingText` (what the page says when a session shares a folder, [§8](#shared-folders-which-folders-and-who-agrees)), so there is one copy of each instead of one in the store and another in the page that could quietly drift apart. The page imports it as an ES module; `store.js` loads it with plain `require()`, which recent Node and Electron allow for an ES module with no top-level `await`.
@@ -2019,7 +2021,8 @@ document.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = () => b.c
     d.onclose = () => { if (!d.open) res(null); }; // Esc/Cancel; a late close arriving after a reopen is ignored
 ```
 
-* The edit dialog has two submit buttons, **Save** and **Save and connect**; the event's `submitter` is the one that was pressed. Save comes first in the HTML, so Enter only saves. Save and connect saves in the same way, then opens the saved connection in a new tab, as a double-click in the sidebar does. A session that is already open stays as it is. If main refuses the save, `await` throws, so nothing is connected:
+* The edit dialog is in `renderer/edit.js`. `editConn` fills it in, shows it and saves; three functions each look after a part (`passwordHints`, `shareRows`, `editCmds`), and `readForm` turns the filled-in form back into a connection.
+* It has two submit buttons, **Save** and **Save and connect**; the event's `submitter` is the one that was pressed. Save comes first in the HTML, so Enter only saves. Save and connect saves in the same way, then opens the saved connection in a new tab, as a double-click in the sidebar does. A session that is already open stays as it is. If main refuses the save, `await` throws, so nothing is connected:
 
 ```js
     const v = await window.bp.save(conn); // a refused save rejects (toasted), and nothing is connected
@@ -2190,8 +2193,10 @@ import { Terminal } from '../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 import { $, el, icon, toast, errText, menu, ask, dropZone } from './ui.js';
 import { clean } from './clipboard.js';
-import { FRUITS, ICONS, inFolder, parentOf, matches, account, gatewayWho } from './shared.mjs';
+import { FRUITS, ICONS, inFolder, parentOf, matches } from './shared.mjs';
 import { isDesk, remoteDesktops } from './remote.js';
+import { editDialog } from './edit.js';
+import { bulkDialog } from './bulk.js';
 import { leaves, preset, kindOf, append, insert, map } from './layout.mjs';
 ```
 
@@ -2211,6 +2216,7 @@ export const el = (tag, props = {}, ...kids) => {
 * `./shared.mjs` is the helper file `store.js` also loads (see [§2](#2-the-files-and-how-they-fit-together)), so the page and the store agree on folder paths, search and the fruit list by construction.
 * `./ui.js` also has `icon` (a connection type's fruit), `toast` and `errText` (see [Errors you can see](#errors-you-can-see)), `menu` (the right-click menu), `ask` (the box that asks for a name) and `dropZone` (see [the sidebar tree](#the-sidebar-tree)). It imports nothing, so it can never depend on the files that use it.
 * `./remote.js` holds the remote desktop panes (see [Remote desktop panes](#remote-desktop-panes-guacamole)).
+* `./edit.js` and `./bulk.js` hold the two big dialogs. They are set up like `remote.js`: `app.js` hands them what they need from the page.
 * `./layout.mjs` holds the split tree: the arrangement of a tab's panes (see [Tabs and panes](#tabs-and-panes-the-data-model)).
 * `$` is a short alias for `document.querySelector`.
 * `el('div', { className: 'pane' }, child1, child2)` creates an element, copies properties onto it, and appends children. `...kids` is a **rest parameter**: it collects all remaining arguments into an array.
@@ -2906,6 +2912,8 @@ Terminals get the usual Linux shortcuts, because plain Ctrl+C must stay "interru
 `attachCustomKeyEventHandler` lets the app see each key before xterm.js does; returning `false` means "handled, don't send this key to the shell". `term.paste` (rather than writing the text directly) uses *bracketed paste* when the shell supports it, so a pasted multi-line command is not run line by line by accident; `clean` makes sure the text cannot switch that protection off.
 
 ### Bulk edit dialog
+
+This dialog is in `renderer/bulk.js`. It gets two things from `app.js`: `refresh`, and `view()`, which returns the list as it is at that moment.
 
 ```js
 async function bulkPreview() {
