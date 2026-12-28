@@ -103,10 +103,11 @@ banana-phone/
 └── renderer/           everything the window shows
     ├── index.html      layout and dialogs
     ├── fruit.css       theme (light "orchard" and dark "night grove")
-    ├── app.js          the page: sidebar, tabs and panes, terminals, quick search
+    ├── app.js          the page: sidebar, tabs and panes, quick search, shortcuts
     ├── ui.js           small pieces of interface every part uses: elements, messages, menu, drag and drop
     ├── edit.js         the edit dialog: a new connection, or changes to a saved one
     ├── bulk.js         the bulk edit dialog
+    ├── terminal.js     terminal panes (SSH and local shells, through xterm.js)
     ├── remote.js       remote desktop panes (RDP, VNC through Guacamole) and their menu actions
     ├── update.js       the Update button, the version in the sidebar, and the update dialog
     ├── clipboard.js    copy/paste between this computer and remote desktops
@@ -131,10 +132,10 @@ electron .  ──▶ main.js ──require──▶ store.js ──require─�
                            └─ loads renderer/index.html
                                      ├─ <link> fruit.css, xterm.css
                                      └─ <script type="module"> app.js
-                                              └─ import xterm, addon-fit, ui.js, clipboard.js,
-                                                        shared.mjs, layout.mjs, edit.js, bulk.js, update.js, remote.js
-                                                                                                      └─ import guacamole-common-js, ui.js,
-                                                                                                                clipboard.js, shared.mjs
+                                              └─ import ui.js, shared.mjs, layout.mjs, edit.js, bulk.js, update.js,
+                                                        terminal.js, which imports xterm, addon-fit, clipboard.js, and
+                                                        remote.js, which imports guacamole-common-js, clipboard.js, shared.mjs
+                                                        (all but shared.mjs and layout.mjs also import ui.js)
 ```
 
 `shared.mjs` is the one file both sides load. It holds small pure helpers, `FRUITS` (the fruit pictures), `ICONS` (what a folder icon may be: `crate` plus `FRUITS`), `inFolder` and `parentOf` (the folder-path rules), `account` (which server and account a saved password is for), `matches` (the search rule), `clipboardWord` and `clipboardWays` (what a connection's clipboard choice allows, which `guacd.js` loads too) and `sharingText` (what the page says when a session shares a folder, [§8](#shared-folders-which-folders-and-who-agrees)), so there is one copy of each instead of one in the store and another in the page that could quietly drift apart. The page imports it as an ES module; `store.js` loads it with plain `require()`, which recent Node and Electron allow for an ES module with no top-level `await`.
@@ -2198,11 +2199,9 @@ The left of the top bar holds two pictures instead of the app's name:
 ### Imports and helpers
 
 ```js
-import { Terminal } from '../node_modules/@xterm/xterm/lib/xterm.mjs';
-import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 import { $, el, icon, toast, errText, menu, ask, dropZone } from './ui.js';
-import { clean } from './clipboard.js';
 import { FRUITS, ICONS, inFolder, parentOf, matches } from './shared.mjs';
+import { termTheme, terminals } from './terminal.js';
 import { isDesk, remoteDesktops } from './remote.js';
 import { editDialog } from './edit.js';
 import { bulkDialog } from './bulk.js';
@@ -2220,11 +2219,11 @@ export const el = (tag, props = {}, ...kids) => {
 };
 ```
 
-* `import { Terminal } from '…'` is ES-module syntax: take the export named `Terminal`. Without braces, as in `remote.js`'s `import Guacamole from '…'`, it takes the module's **default** export.
+* `import { termTheme } from '…'` is ES-module syntax: take the export named `termTheme`. Without braces, as in `remote.js`'s `import Guacamole from '…'`, it takes the module's **default** export.
 * There is no bundler (webpack, vite…). The page imports the libraries' ready-made ES-module files straight from `node_modules`, which keeps the build to zero steps.
 * `./shared.mjs` is the helper file `store.js` also loads (see [§2](#2-the-files-and-how-they-fit-together)), so the page and the store agree on folder paths, search and the fruit list by construction.
 * `./ui.js` also has `icon` (a connection type's fruit), `toast` and `errText` (see [Errors you can see](#errors-you-can-see)), `menu` (the right-click menu), `ask` (the box that asks for a name) and `dropZone` (see [the sidebar tree](#the-sidebar-tree)). It imports nothing, so it can never depend on the files that use it.
-* `./remote.js` holds the remote desktop panes (see [Remote desktop panes](#remote-desktop-panes-guacamole)).
+* `./terminal.js` holds the terminal panes (see [Terminal panes](#terminal-panes-xtermjs)), and `./remote.js` the remote desktop panes (see [Remote desktop panes](#remote-desktop-panes-guacamole)).
 * `./edit.js` and `./bulk.js` hold the two big dialogs. They are set up like `remote.js`: `app.js` hands them what they need from the page.
 * `./layout.mjs` holds the split tree: the arrangement of a tab's panes (see [Tabs and panes](#tabs-and-panes-the-data-model)).
 * `$` is a short alias for `document.querySelector`.
@@ -2602,6 +2601,12 @@ The last parameter, `at`, is where in the tab the pane goes. **Split right** and
 The pane is shown **first** and filled afterwards, so you see "Connecting to …" with a bobbing banana immediately. Errors from main arrive wrapped as "Error invoking remote method 'session:open': Error: …"; `errText` strips that prefix so you see only the useful part (see [Errors you can see](#errors-you-can-see)).
 
 ### Terminal panes (xterm.js)
+
+Terminals live in `renderer/terminal.js`. It needs two things that belong to the page: closing a pane, and leaving full screen. `app.js` hands them over, as it does for [remote desktops](#remote-desktop-panes-guacamole):
+
+```js
+const { openTerm } = terminals({ closePane, unfull });
+```
 
 ```js
 async function openTerm(p, c, run) {

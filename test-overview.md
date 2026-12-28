@@ -94,7 +94,7 @@ These test `updater.js` with a stand-in for GitHub and temporary files. Nothing 
 
 Starting the app, clicking and typing are in `scripts/ui-driver.js`; the tests are in `ui.e2e.js`.
 
-One test, "tabs, splits, gutter and dialogs", starts the real app with an empty throwaway profile and drives it through the Chrome DevTools Protocol with mouse and keyboard events. The 20 steps run in order and share one app, so a failing step can make later ones fail too.
+One test, "tabs, splits, gutter and dialogs", starts the real app with an empty throwaway profile and drives it through the Chrome DevTools Protocol with mouse and keyboard events. The 24 steps run in order and share one app, so a failing step can make later ones fail too.
 
 All steps use local terminals only. No SSH, RDP or VNC session is opened. The SSH connections the test saves have no host and are never connected to; the saved-commands and tab steps use saved *local terminal* connections.
 
