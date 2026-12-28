@@ -66,7 +66,7 @@ change('store:save', ({ password, gatewayPassword, shareOk, ...conn }) => {
   const list = Array.isArray(conn.shares) ? conn.shares : [];
   if (list.some((s) => !mayShare(s?.path))) throw new Error('Not saved: choose the shared folder with the Choose… button.');
   if (list.length) share.together(list);
-  store.upsert(data, conn); // its return value holds the encrypted password, so it is not passed on
+  return store.upsert(data, conn).id; // the id only: the rest of what upsert returns holds the encrypted password
 });
 change('store:delete', (id) => store.remove(data, id), true);
 change('store:addFolder', (f) => store.addFolder(data, f));

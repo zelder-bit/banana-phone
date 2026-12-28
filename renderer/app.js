@@ -349,9 +349,10 @@ function editConn(c = { protocol: 'ssh' }) {
   form.elements.protocol.onchange = () => { d.dataset.proto = form.elements.protocol.value; form.elements.port.placeholder = DEFAULT_PORT[d.dataset.proto] || ''; };
   const cmds = editCmds(c.commands);
   d.showModal();
-  // Save on submit (Save button or Enter; Cancel is not a submit button). Not on close: Chromium can
+  // Save on submit (Save, Save and connect, or Enter; Cancel is not a submit button). Not on close: Chromium can
   // deliver the close event late, after the dialog has already been reopened with other values.
-  form.onsubmit = async () => {
+  form.onsubmit = async (e) => {
+    const andConnect = e.submitter?.value === 'connect'; // Enter presses Save, the first submit button
     const f = form.elements;
     const conn = {
       id: c.id, name: f.name.value.trim(), protocol: f.protocol.value, folder: f.folder.value.trim().replace(/^\/+|\/+$/g, ''),
@@ -378,7 +379,9 @@ function editConn(c = { protocol: 'ssh' }) {
       const empty = cmds.filter((x) => x.name.trim() && !x.cmd.trim()).length;
       if (empty) toast(`Not saved: ${empty} command${empty > 1 ? 's' : ''} with a name but nothing to run`);
     }
-    refresh(await window.bp.save(conn));
+    const v = await window.bp.save(conn); // a refused save rejects (toasted), and nothing is connected
+    refresh(v);
+    if (andConnect) connect(v.result); // the saved connection's id, which main makes up for a new one
   };
 }
 // The "Saved commands" block of the edit dialog works on a copy of the list; Save stores the copy.
