@@ -100,7 +100,8 @@ banana-phone/
 └── renderer/           everything the window shows
     ├── index.html      layout and dialogs
     ├── fruit.css       theme (light "orchard" and dark "night grove")
-    ├── app.js          all interface behaviour, except remote desktops
+    ├── app.js          the page: sidebar, tabs and panes, terminals, dialogs
+    ├── ui.js           small pieces of interface every part uses: elements, messages, menu, drag and drop
     ├── remote.js       remote desktop panes (RDP, VNC through Guacamole) and their menu actions
     ├── update.js       the Update button, the version in the sidebar, and the update dialog
     ├── clipboard.js    copy/paste between this computer and remote desktops
@@ -123,9 +124,9 @@ electron .  ──▶ main.js ──require──▶ store.js ──require─�
                            └─ loads renderer/index.html
                                      ├─ <link> fruit.css, xterm.css
                                      └─ <script type="module"> app.js
-                                              └─ import xterm, addon-fit, clipboard.js,
+                                              └─ import xterm, addon-fit, ui.js, clipboard.js,
                                                         shared.mjs, layout.mjs, update.js, remote.js
-                                                                                  └─ import guacamole-common-js,
+                                                                                  └─ import guacamole-common-js, ui.js,
                                                                                             clipboard.js, shared.mjs
 ```
 
@@ -2187,13 +2188,18 @@ The left of the top bar holds two pictures instead of the app's name:
 ```js
 import { Terminal } from '../node_modules/@xterm/xterm/lib/xterm.mjs';
 import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
+import { $, el, icon, toast, errText, menu, ask, dropZone } from './ui.js';
 import { clean } from './clipboard.js';
 import { FRUITS, ICONS, inFolder, parentOf, matches, account, gatewayWho } from './shared.mjs';
 import { isDesk, remoteDesktops } from './remote.js';
 import { leaves, preset, kindOf, append, insert, map } from './layout.mjs';
+```
 
-const $ = (s) => document.querySelector(s);
-const el = (tag, props = {}, ...kids) => {
+Of these, `ui.js` holds pieces of interface that know nothing about connections, tabs or sessions, so every other file of the page can use them. Two of them are everywhere:
+
+```js
+export const $ = (s) => document.querySelector(s);
+export const el = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
   n.append(...kids.filter((k) => k != null));
   return n;
@@ -2203,12 +2209,13 @@ const el = (tag, props = {}, ...kids) => {
 * `import { Terminal } from '…'` is ES-module syntax: take the export named `Terminal`. Without braces, as in `remote.js`'s `import Guacamole from '…'`, it takes the module's **default** export.
 * There is no bundler (webpack, vite…). The page imports the libraries' ready-made ES-module files straight from `node_modules`, which keeps the build to zero steps.
 * `./shared.mjs` is the helper file `store.js` also loads (see [§2](#2-the-files-and-how-they-fit-together)), so the page and the store agree on folder paths, search and the fruit list by construction.
+* `./ui.js` also has `icon` (a connection type's fruit), `toast` and `errText` (see [Errors you can see](#errors-you-can-see)), `menu` (the right-click menu), `ask` (the box that asks for a name) and `dropZone` (see [the sidebar tree](#the-sidebar-tree)). It imports nothing, so it can never depend on the files that use it.
 * `./remote.js` holds the remote desktop panes (see [Remote desktop panes](#remote-desktop-panes-guacamole)).
 * `./layout.mjs` holds the split tree: the arrangement of a tab's panes (see [Tabs and panes](#tabs-and-panes-the-data-model)).
 * `$` is a short alias for `document.querySelector`.
 * `el('div', { className: 'pane' }, child1, child2)` creates an element, copies properties onto it, and appends children. `...kids` is a **rest parameter**: it collects all remaining arguments into an array.
 
-**Why `el` and `textContent` instead of building HTML strings?** Connection names, hosts and tags are your data. If code did `div.innerHTML = '<b>' + name + '</b>'`, a name like `<img src=x onerror=…>` would become live HTML. Setting `textContent` always treats the value as plain text. The whole file never writes user data through `innerHTML`.
+**Why `el` and `textContent` instead of building HTML strings?** Connection names, hosts and tags are your data. If code did `div.innerHTML = '<b>' + name + '</b>'`, a name like `<img src=x onerror=…>` would become live HTML. Setting `textContent` always treats the value as plain text. The page never writes user data through `innerHTML`.
 
 ### The sidebar tree
 
@@ -2264,7 +2271,7 @@ Dragging works on folders too (`bp/folder`). Every place something can be droppe
 ```js
 // Drag and drop, once. `types` are the drag kinds this node accepts; `where(e, kind)` says what a drop
 // here would do: nothing (falsy: not handled here, the event bubbles on), or { cls, drop(id) }.
-function dropZone(node, types, where) {
+export function dropZone(node, types, where) {
   const hit = (e) => { const k = types.find((t) => e.dataTransfer.types.includes(t)); const w = k && where(e, k); return w && { k, ...w }; };
   const clear = () => node.classList.remove('drop', 'drop-before');
   node.ondragover = (e) => {
@@ -2648,13 +2655,13 @@ In the edit dialog, the **Saved commands** box (class `term-only`, hidden for RD
 
 ### Remote desktop panes (Guacamole)
 
-Remote desktops live in their own file, `renderer/remote.js`, so `app.js` stays a size you can read. The code needs a few things that belong to the page (making elements, the status message, toasts, closing a pane, leaving full screen, bringing a pane forward). It doesn't reach into `app.js` for them. `app.js` hands them over once, by name:
+Remote desktops live in their own file, `renderer/remote.js`, so `app.js` stays a size you can read. The code needs a few things that belong to the page (the status message, closing a pane, leaving full screen, bringing a pane forward). It doesn't reach into `app.js` for them. `app.js` hands them over once, by name:
 
 ```js
-const { openRemote, deskRows, sendCtrlAltDel } = remoteDesktops({ el, status, toast, closePane, unfull, showPane, gotClient: (p) => p === fsPane && fsControls() });
+const { openRemote, deskRows, sendCtrlAltDel } = remoteDesktops({ status, closePane, unfull, showPane, gotClient: (p) => p === fsPane && fsControls() });
 ```
 
-`remoteDesktops(app)` is a **factory**: a function that builds the remote-desktop functions around the `app` object it is given and returns them. Inside `remote.js`, those page helpers are called as `app.status(…)`, `app.toast(…)` and so on, so you can see at a glance which calls go back to the page. Passing them in, instead of `remote.js` importing from `app.js`, keeps the dependency one-way: `app.js` uses `remote.js`, never the other way round. `gotClient(p)` hands one decision back to the page, because full screen is the page's business: once a pane has its Guacamole client, the page checks whether that pane is the full-screen one and, if so, shows Ctrl+Alt+Del and the shared-folder label under the banana. `isDesk` needs nothing from the page, so it is a plain `export`.
+`remoteDesktops(app)` is a **factory**: a function that builds the remote-desktop functions around the `app` object it is given and returns them. Inside `remote.js`, those page helpers are called as `app.status(…)`, `app.closePane(…)` and so on, so you can see at a glance which calls go back to the page. Passing them in, instead of `remote.js` importing from `app.js`, keeps the dependency one-way: `app.js` uses `remote.js`, never the other way round. `gotClient(p)` hands one decision back to the page, because full screen is the page's business: once a pane has its Guacamole client, the page checks whether that pane is the full-screen one and, if so, shows Ctrl+Alt+Del and the shared-folder label under the banana. `isDesk` needs nothing from the page, so it is a plain `export`. Helpers that belong to no part of the page, such as `el` and `toast`, are imported from `ui.js` instead.
 
 
 ```js
@@ -2664,18 +2671,18 @@ async function openRemote(p, c) {
   // What this session can reach on this computer is said out loud and stays on the pane's header.
   const folders = shared?.folders;
   const sharing = folders && sharingText(folders, c.host);
-  if (notice || sharing) app.toast([notice, sharing].filter(Boolean).join(' · '), 12000); // long enough to compare the fingerprint
+  if (notice || sharing) toast([notice, sharing].filter(Boolean).join(' · '), 12000); // long enough to compare the fingerprint
   if (sharing) {
     p.root.classList.add('sharing'); // keeps the header, and so the label, even when the pane has the tab to itself
     const writable = folders.filter((s) => s.writable).length;
     const label = `${folders.length > 1 ? `${folders.length} shared folders` : 'shared folder'}: ${writable === folders.length ? 'writable' : writable ? `${writable} writable` : 'read-only'}`;
-    p.root.querySelector('.pane-head .t').after(app.el('span', { className: 'shared', textContent: label, title: sharing }));
+    p.root.querySelector('.pane-head .t').after(el('span', { className: 'shared', textContent: label, title: sharing }));
   }
   if (p.closed) return; // pane closed while guacd was starting
   const [base, query] = url.split('?');
   const client = new Guacamole.Client(new Guacamole.WebSocketTunnel(base));
   const display = client.getDisplay();
-  const wrap = app.el('div', { className: 'remote' }, display.getElement());
+  const wrap = el('div', { className: 'remote' }, display.getElement());
   p.body.append(wrap);
   …
   const mouse = new Guacamole.Mouse(display.getElement());
@@ -2736,8 +2743,8 @@ async function openRemote(p, c) {
   ```js
   async function typeClipboard(p) {
     const text = clean((await window.bp.clipboardRead()) || '');
-    if (!text) return app.toast('The clipboard has no text to type');
-    if (text.length > 2000) return app.toast('The clipboard is too long to type (over 2000 characters)');
+    if (!text) return toast('The clipboard has no text to type');
+    if (text.length > 2000) return toast('The clipboard is too long to type (over 2000 characters)');
     if (!isDesk(p)) return; // the session ended while the clipboard was being read
     for (const k of keysymsOf(text)) { p.guac.sendKeyEvent(1, k); p.guac.sendKeyEvent(0, k); }
     app.showPane(p);
@@ -2775,7 +2782,7 @@ One known limit, marked `shortcut:` in the code: if the local guacd itself dies 
 ### Errors you can see
 
 ```js
-const errText = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+export const errText = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 addEventListener('unhandledrejection', (e) => toast(errText(e.reason)));
 ```
 
