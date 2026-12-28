@@ -13,7 +13,7 @@
     "check:walkthrough": "node scripts/check-walkthrough.js",
     "test:ui": "node --test scripts/ui.e2e.js",
     "test:share": "node --test --test-force-exit scripts/share.itest.js",
-    "test:electron": "ELECTRON_RUN_AS_NODE=1 electron guacd.test.js"
+    "test:electron": "ELECTRON_RUN_AS_NODE=1 electron --test guacd.test.js certificate.test.js"
   },
   "build": {
     "appId": "dev.fruit.banana-phone",
@@ -23,6 +23,7 @@
       "preload.js",
       "store.js",
       "guacd.js",
+      "certificate.js",
       "pagefilter.js",
       "share.js",
       "updater.js",

@@ -6,7 +6,8 @@ Counts are from `npm test` on 2026-11-25 (42 passed, with `share.test.js`) and f
 | Suite | File | Tests |
 |---|---|---|
 | Store | `store.test.js` | 19 |
-| Remote desktop | `guacd.test.js` | 13 |
+| Certificates | `certificate.test.js` | 6 |
+| Remote desktop | `guacd.test.js` | 17 |
 | Split tree | `layout.test.js` | 6 (added with nested splits; not in the counts above) |
 | Updates | `updater.test.js` | 8 (added with in-app updates; not in the counts above) |
 | UI end-to-end | `scripts/ui.e2e.js` | 1 test with 20 steps |
@@ -16,7 +17,7 @@ Counts are from `npm test` on 2026-11-25 (42 passed, with `share.test.js`) and f
 | Command | What it runs | Needs | Run by CI? |
 |---|---|---|---|
 | `npm test` | `node --test`: `store.test.js` and `guacd.test.js` (42 tests). It does not pick up `scripts/ui.e2e.js`. | Node only, plus `openssl` on the PATH (the fake RDP server makes a certificate with it). No display, no Electron, no Docker. | Yes: CI `test` job, and the Release `build` job before the AppImage is built. |
-| `npm run test:electron` | `guacd.test.js` again, inside Electron's own Node (`ELECTRON_RUN_AS_NODE=1`). This matters because Electron's TLS library is stricter than Node's. | The Electron binary, and `openssl`. No display. | Yes: CI `ui` job. |
+| `npm run test:electron` | `certificate.test.js` and `guacd.test.js` again, inside Electron's own Node (`ELECTRON_RUN_AS_NODE=1`). This matters because Electron's TLS library is stricter than Node's. | The Electron binary, and `openssl`. No display. | Yes: CI `ui` job. |
 | `npm run test:ui` | `scripts/ui.e2e.js`: starts the real app with a throwaway profile and drives it. | Electron, node-pty built for Electron (`npm ci` without `--ignore-scripts`), and a display (CI uses `xvfb-run -a`). No Docker. | Yes: CI `ui` job, with a 10 minute limit. Not run by the Release job. |
 | `npm run check:walkthrough` (or `node scripts/check-walkthrough.js`) | Checks that `WALKTHROUGH.md` still matches the code. | Node only. | Yes: CI `test` job and Release `build` job. |
 | Secret scan (gitleaks) | Scans the whole git history with `.gitleaks.toml`. | Docker (or a local `gitleaks`). | Yes: `scan.yml`, on every push to any branch and every pull request. Also the optional pre-push hook. |
@@ -50,20 +51,28 @@ These test `store.js` directly on plain data and temporary files. No Electron, n
 | a folder moved by drag keeps its icon, and so do its subfolders | Moving a folder keeps the icons of the folder and its subfolders. |
 | upsert keeps only well-formed saved commands | Saved commands from the page are cleaned up: entries without a name and a command are dropped, "Run on start" is only on when it is really `true`, a value that is not a list becomes no commands, and leaving the field out keeps the saved ones. |
 
-## Remote desktop suite (`guacd.test.js`, 13 tests)
+## Certificate suite (`certificate.test.js`, 6 tests)
 
-These test the pieces of `guacd.js` that do not need Docker. The RDP tests use a small fake RDP server on localhost with a throwaway certificate made by `openssl`. No real RDP or VNC server, and no guacd, is involved.
+These test `certificate.js` with a small fake RDP server and a fake gateway on localhost, each with a throwaway certificate made by `openssl`.
 
 | Test | What it proves |
 |---|---|
-| token survives guacamole-lite decryption, non-ASCII password included | The connection details handed to the remote-desktop bridge can be read back intact, including a password with characters like "ä" or "€". |
 | rdpFingerprint returns the certificate fingerprint after the RDP-to-TLS switch | The app reads an RDP server's certificate fingerprint correctly and notices that the server chose NLA. |
 | rdpFingerprint reads a Windows-style certificate (key encipherment only) | The fingerprint can be read from the kind of self-signed certificate Windows uses (this is why the file also runs inside Electron). |
 | rdpFingerprint fails fast when the server hangs up or is not RDP | Pointing an RDP connection at a server that hangs up, or at an SSH port, gives a clear error instead of hanging. |
 | rdpFingerprint refuses servers that only offer legacy RDP security | A server that offers only old RDP security (no certificate to check) is refused with a clear message. |
+| tlsFingerprint reads a gateway's certificate, and fails fast on what is not TLS | The app reads the certificate of a Remote Desktop Gateway, by name or by address, and gives a clear error for something that is not one. |
+| resolveHost looks names up with the system resolver (including /etc/hosts) | Host names are looked up the way the rest of the system does (so `/etc/hosts` entries work for RDP and VNC), and an unknown name gives a clear error. |
+
+## Remote desktop suite (`guacd.test.js`, 17 tests)
+
+These test the pieces of `guacd.js` that do not need Docker, and those that do with a stand-in `docker` program. No real RDP or VNC server, and no guacd, is involved.
+
+| Test | What it proves |
+|---|---|
+| token survives guacamole-lite decryption, non-ASCII password included | The connection details handed to the remote-desktop bridge can be read back intact, including a password with characters like "ä" or "€". |
 | RDP settings: pinned certificate, and the admin (console) session only when asked | guacd is told to accept only the pinned certificate and the security the server chose, uses port 3389 by default, and joins the admin (console) session only when you ticked it, never for VNC. |
 | the bridge drops the page's requests for files, however they are cut up, and passes the rest | The page cannot ask guacd for the files in a shared folder or their names: those requests are removed between the page and guacd, also when split across messages, while keys, mouse and clipboard pass unchanged. Checked through the real bridge with a stand-in guacd. |
-| resolveHost looks names up with the system resolver (including /etc/hosts) | Host names are looked up the way the rest of the system does (so `/etc/hosts` entries work for RDP and VNC), and an unknown name gives a clear error. |
 | a character whose bytes guacd sends in two pieces reaches the page whole | Text from the remote desktop (clipboard, file names) with characters like "é" or "€" arrives intact even when guacd's bytes for one character are split across two network reads. Checked with a stand-in guacd that sends the halves 50 ms apart. |
 
 ## Updates suite (`updater.test.js`, 8 tests)

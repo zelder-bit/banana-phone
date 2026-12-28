@@ -13,6 +13,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const guacd = require('../guacd');
+const { rdpFingerprint } = require('../certificate');
 const { pin, pinAll } = require('../share');
 
 const USER = process.env.BP_RDP_USER;
@@ -47,7 +48,7 @@ const accepted = (url) => new Promise((resolve) => {
 
 // One RDP session through the app's own code, with `share` as its drive. `inside(url)` runs while the drive is up.
 async function session(host, share, inside) {
-  const cert = await guacd.rdpFingerprint(host, 3389);
+  const cert = await rdpFingerprint(host, 3389);
   const url = await guacd.openRemote({ id: share.id, protocol: 'rdp', host, username: USER }, PASSWORD, cert, share);
   // What the page does: a websocket to the bridge, answering guacd's sync messages so it keeps sending.
   const ws = new WebSocket(`${url}&width=1024&height=768&dpi=96`, 'guacamole');

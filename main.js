@@ -8,6 +8,7 @@ const { Client } = require('ssh2');
 const pty = require('node-pty');
 const store = require('./store');
 const guacd = require('./guacd');
+const certificate = require('./certificate');
 const share = require('./share');
 const updater = require('./updater');
 
@@ -144,14 +145,14 @@ function identityOf(conn) {
   const gw = gatewayOf(conn);
   if (!gw) {
     return { who: conn.host, label: `${conn.host}:${conn.port || 3389}`,
-      read: async () => { const cert = await guacd.rdpFingerprint(conn.host, conn.port || 3389); return { fp: cert.fingerprint, cert }; } };
+      read: async () => { const cert = await certificate.rdpFingerprint(conn.host, conn.port || 3389); return { fp: cert.fingerprint, cert }; } };
   }
   // Through a gateway the server cannot be reached from here to read its certificate. The gateway's is
   // read and remembered instead, and the server's is the one the user wrote in the connection.
   if (!conn.serverFingerprint) throw new Error(`To connect through the gateway ${conn.gatewayHost}, edit the connection and fill in the server's certificate fingerprint (SHA-256).`);
   return { who: `the gateway ${conn.gatewayHost}`, label: `the gateway ${gw}`,
     // Behind a gateway, NLA only: what the server would pick cannot be asked from here, and NLA is the strictest.
-    read: async () => ({ fp: await guacd.tlsFingerprint(conn.gatewayHost, store.gatewayPort(conn)), cert: { fingerprint: conn.serverFingerprint, nla: true } }),
+    read: async () => ({ fp: await certificate.tlsFingerprint(conn.gatewayHost, store.gatewayPort(conn)), cert: { fingerprint: conn.serverFingerprint, nla: true } }),
     gateway: (fp) => ({ fingerprint: fp, password: dec(conn.gatewayPassword) }) };
 }
 

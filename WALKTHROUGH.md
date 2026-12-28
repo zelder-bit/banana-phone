@@ -72,12 +72,14 @@ banana-phone/
 ├── preload.js          exposes a safe `window.bp` API to the page
 ├── store.js            load/save connections.json, search, bulk update (pure logic)
 ├── guacd.js            starts guacd (Docker, or the installed one), runs the bridge, makes tokens
+├── certificate.js      reads the certificate of an RDP server or gateway, and looks up addresses
 ├── pagefilter.js       on the bridge: drops the page's requests for files before guacd sees them
 ├── share.js            shared folders: which folders may be shared, what the user agreed to (pure logic)
 ├── updater.js          finds, downloads, checks and installs a new release's AppImage (no Electron code)
 ├── store.test.js       tests for store.js
 ├── updater.test.js     tests for updater.js
-├── guacd.test.js       tests for tokens, the RDP identity check and shared folders' containers
+├── guacd.test.js       tests for tokens, connection settings, the bridge and shared folders' containers
+├── certificate.test.js tests for certificate.js, against a fake RDP server
 ├── share.test.js       tests for share.js
 ├── layout.test.js      tests for renderer/layout.mjs
 ├── scripts/
@@ -113,7 +115,8 @@ Who loads whom:
 
 ```
 electron .  ──▶ main.js ──require──▶ store.js ──require──▶ renderer/shared.mjs
-                  │      └─require──▶ guacd.js, share.js, updater.js, ssh2, node-pty   (guacd.js and share.js require store.js too, for the gateway's port)
+                  │      └─require──▶ guacd.js, certificate.js, share.js, updater.js, ssh2, node-pty   (guacd.js requires certificate.js too, to look up addresses;
+                  │                                                                                     guacd.js and share.js require shared.mjs, for the gateway's port)
                   │
                   └─ new BrowserWindow({ preload: preload.js })
                            │
@@ -1161,7 +1164,7 @@ ClientConnection.prototype.sendMessageToGuacd = function (message) {
 
 ### Checking the RDP server's identity
 
-Every RDP connection starts the same way: the client sends a short binary *Connection Request* saying which security it supports, the server answers which one it picked, and if that is TLS (or NLA, which runs inside TLS) both sides switch to TLS. The server's TLS certificate is its identity. `rdpFingerprint` performs just that opening and reads the certificate, without logging in. The real work happens in `probeRdp`:
+Every RDP connection starts the same way: the client sends a short binary *Connection Request* saying which security it supports, the server answers which one it picked, and if that is TLS (or NLA, which runs inside TLS) both sides switch to TLS. The server's TLS certificate is its identity. `rdpFingerprint` performs just that opening and reads the certificate, without logging in. It lives in `certificate.js`, with everything else that reads a certificate. The real work happens in `probeRdp`:
 
 ```js
 function probeRdp(host, port, tlsOptions) {
@@ -1231,7 +1234,7 @@ The fix asks for exactly what the certificate permits. TLS 1.2 with **RSA key ex
 * `.catch(() => { throw … })` replaces the retry's error, if it fails too, with one naming the real cause: a server can turn RSA key exchange off, and then this certificate cannot be read at all.
 * `{ ...tlsOptions }` spreads the options into the `tls.connect` call: nothing for the first try, the TLS 1.2 limits for the retry.
 
-Plain Node also uses OpenSSL, so the unit tests would pass even with the bug. `npm run test:electron` runs `guacd.test.js` inside Electron's runtime (`ELECTRON_RUN_AS_NODE=1` makes the Electron binary behave like `node`), where a certificate made with `-addext keyUsage=keyEncipherment,dataEncipherment` reproduces the Windows case. CI runs it in the `ui` job, which already has Electron.
+Plain Node also uses OpenSSL, so the unit tests would pass even with the bug. `npm run test:electron` runs `certificate.test.js` and `guacd.test.js` inside Electron's runtime (`ELECTRON_RUN_AS_NODE=1` makes the Electron binary behave like `node`), where a certificate made with `-addext keyUsage=keyEncipherment,dataEncipherment` reproduces the Windows case. CI runs it in the `ui` job, which already has Electron.
 
 The app then hands both results to guacd, so that FreeRDP (the RDP library inside guacd) accepts **exactly** that certificate, over exactly that kind of security, on its own connection:
 
@@ -1337,7 +1340,7 @@ Good practice is to keep the RDP port (3389) off the internet and let people in 
 
 So a connection through a gateway has **two** certificates, and each is checked its own way:
 
-* **The gateway's** can be read from here. `tlsFingerprint` connects to it the way a browser would and returns the fingerprint of the certificate it shows. `main.js` then treats it like any other: saved on first use, a warning dialog if it changes.
+* **The gateway's** can be read from here. `tlsFingerprint` (in `certificate.js`) connects to it the way a browser would and returns the fingerprint of the certificate it shows. `main.js` then treats it like any other: saved on first use, a warning dialog if it changes.
 * **The server's** cannot be read from here, and guacd does not report what it saw. So you write it in the connection: the edit dialog has a field for the server's SHA-256 fingerprint, and a gateway connection without one does not connect. (An easy way to get it: connect to the server once directly, from inside its network; banana-phone shows the fingerprint when it saves it.)
 
 ```js
@@ -1366,11 +1369,11 @@ function identityOf(conn) {
   const gw = gatewayOf(conn);
   if (!gw) {
     return { who: conn.host, label: `${conn.host}:${conn.port || 3389}`,
-      read: async () => { const cert = await guacd.rdpFingerprint(conn.host, conn.port || 3389); return { fp: cert.fingerprint, cert }; } };
+      read: async () => { const cert = await certificate.rdpFingerprint(conn.host, conn.port || 3389); return { fp: cert.fingerprint, cert }; } };
   }
   if (!conn.serverFingerprint) throw new Error(`To connect through the gateway ${conn.gatewayHost}, edit the connection and fill in the server's certificate fingerprint (SHA-256).`);
   return { who: `the gateway ${conn.gatewayHost}`, label: `the gateway ${gw}`,
-    read: async () => ({ fp: await guacd.tlsFingerprint(conn.gatewayHost, store.gatewayPort(conn)), cert: { fingerprint: conn.serverFingerprint, nla: true } }),
+    read: async () => ({ fp: await certificate.tlsFingerprint(conn.gatewayHost, store.gatewayPort(conn)), cert: { fingerprint: conn.serverFingerprint, nla: true } }),
     gateway: (fp) => ({ fingerprint: fp, password: dec(conn.gatewayPassword) }) };
 }
 ```
@@ -3194,7 +3197,7 @@ keywords = ["/home/", "/users/"]
 
 The rules were tested by committing throwaway fakes (a random AWS-style key, a random GitHub-style token, a freshly generated private key, an email address and a `/home/<name>/` path) to a scratch copy: each was reported and the push was blocked, while the allowed addresses and paths passed. For a genuine false positive, `git push --no-verify` skips the hook, and the pattern belongs in an allowlist.
 
-Covered: multi-word search, that an empty password removes the saved one while a missing one keeps it, that Duplicate's `copyPasswordFrom` copies the encrypted password unless a new one is given, that a saved password is neither copied to nor kept for another host, port, type or username, bulk update by username, by folder (including subfolders but not `Production` when asking for `Prod`), respecting unticked ids, backup and round-trip of the file, and (in `guacd.test.js`) that a token with a non-ASCII password decrypts correctly with guacamole-lite's own code, that `rdpFingerprint` returns the right fingerprint from a fake RDP server using a throwaway certificate made with `openssl`, and that it refuses a server offering only legacy RDP security, and that it fails quickly when the server hangs up or is not an RDP server at all, and that the bridge drops the page's requests for files while passing everything else on. For gateways it checks that `tlsFingerprint` reads the certificate of a throwaway TLS server, that `remoteSettings` pins both certificates and names the gateway with its own account, and (in `store.test.js`) that the gateway's fields are kept only on RDP and only while a gateway is named, that a fingerprint is kept in one form and anything that is not SHA-256 is refused, that changing the gateway or the server's fingerprint ends an agreement to share, and that a saved gateway password is dropped when the gateway, its port or the username there changes without a new one, in an edit and in a Duplicate alike. No test talks to a real gateway.
+Covered: multi-word search, that an empty password removes the saved one while a missing one keeps it, that Duplicate's `copyPasswordFrom` copies the encrypted password unless a new one is given, that a saved password is neither copied to nor kept for another host, port, type or username, bulk update by username, by folder (including subfolders but not `Production` when asking for `Prod`), respecting unticked ids, backup and round-trip of the file, and (in `guacd.test.js`) that a token with a non-ASCII password decrypts correctly with guacamole-lite's own code, (in `certificate.test.js`) that `rdpFingerprint` returns the right fingerprint from a fake RDP server using a throwaway certificate made with `openssl`, and that it refuses a server offering only legacy RDP security, and that it fails quickly when the server hangs up or is not an RDP server at all, and (in `guacd.test.js` again) that the bridge drops the page's requests for files while passing everything else on. For gateways the same two files check that `tlsFingerprint` reads the certificate of a throwaway TLS server, that `remoteSettings` pins both certificates and names the gateway with its own account, and (in `store.test.js`) that the gateway's fields are kept only on RDP and only while a gateway is named, that a fingerprint is kept in one form and anything that is not SHA-256 is refused, that changing the gateway or the server's fingerprint ends an agreement to share, and that a saved gateway password is dropped when the gateway, its port or the username there changes without a new one, in an edit and in a Duplicate alike. No test talks to a real gateway.
 
 `share.test.js` builds a pretend home folder in a temporary directory and checks the folder rules against it: an ordinary folder passes and comes back as its real path with its device and inode numbers, the same through a link; the home folder (either of two), anything above it, hidden folders, `~/snap`, system folders, the app's own folder, a file, a missing folder and a path with a comma are refused, and so is a link leading to any of them. A folder holding `.ssh` is refused as a copy of a home folder, and, where the test may mount (as root, or through `sudo` in CI), the home folder mounted in a second place is refused under that name too. It checks the words of the question (`question`: the port, the first-time notice with the certificate, what a writable share could change, odd characters written out, and for several folders each one's line, name and mode) and that `approvalOf` changes when a folder, a mode, the list (one added, two swapped), the host, the port, the account, the certificate or the key does, and gives nothing without a key. For lists it checks `pinAll` (every folder held to the rules, none twice even through a link, none inside another, eight at most) and `driveNames`. `store.test.js` checks that `upsert` keeps only well-formed shares, only on RDP, that a file from when a connection shared one folder loads as a list of one, that an agreement ends with any change to what was agreed and does not return when the change is undone, that none can be saved in, and that a bulk edit of the account ends it too.
 
