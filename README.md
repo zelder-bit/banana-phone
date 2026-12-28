@@ -12,6 +12,7 @@ A small, fruity connection manager for Linux: SSH and local terminals, plus RDP 
 - **Tabs and splits.** Side by side, stacked, a grid, or nested splits (right-click a pane's header), up to eight sessions per tab. Drag gutters to resize, drag panes between tabs. Right-click a tab to rename, duplicate, reconnect or close it. Signing out or typing `exit` closes that session's pane by itself.
 - **Full screen** (Ctrl+Alt+F), with a faint banana at the top for Minimize, Back to tab and Send Ctrl+Alt+Del.
 - **Folders** with fruit icons, in a resizable sidebar (Ctrl+B). Drag to reorder and nest; open a whole folder as a split.
+- **Save and connect** in the connection dialog opens a connection as soon as you have added or edited it.
 - **Quick search** (Ctrl+K) by name, host, user, folder or tag.
 - **Bulk credential edit** by username or folder, with a preview and a backup.
 - **Saved commands** for SSH and local terminals, run from a menu or on start. They are stored in plain text, so keep secrets out of them.

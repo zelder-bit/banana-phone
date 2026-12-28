@@ -830,6 +830,54 @@ test('a share saved earlier is kept on edit and on Duplicate, with no choosing a
   assert.match(await save({ name: 'both', protocol: 'rdp', host: 'win.test', shares: [{ path: folder, writable: false }, { path: folder, writable: true }] }), /twice/);
 });
 
+test('Save and connect: a new connection, an edited one, and a refused save', async (t) => {
+  const app = await launch();
+  t.after(() => app.close());
+  const open = 'document.querySelector("#edit-dlg").open';
+  const saved = async () => JSON.parse(await app.eval('(async () => JSON.stringify((await window.bp.get()).connections.map((c) => [c.name, c.protocol])))()'));
+  const fill = (fields) => app.eval(`(() => { const f = document.querySelector('#edit-form').elements;
+    for (const [k, v] of Object.entries(${JSON.stringify(fields)})) f[k].value = v;
+    f.protocol.dispatchEvent(new Event('change')); })()`);
+  const edit = async () => {
+    await app.eval(`(() => { document.querySelector('#tree .conn').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
+      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === 'Edit…').click(); })()`);
+    await app.waitFor(open);
+  };
+  const saveAndConnect = '#edit-dlg button[value=connect]';
+
+  await app.click('#new-conn');
+  await app.waitFor(open);
+  await fill({ name: 'shell', protocol: 'local' });
+  await app.click(saveAndConnect);
+  await app.waitFor(`!${open} && ${count('.tab')} === 1 && ${count('.xterm')} === 1 && document.querySelector('.tab').textContent.includes('shell')`);
+  assert.deepStrictEqual(await saved(), [['shell', 'local']]);
+
+  // Edited: the same connection, and a second session under its new name beside the one already open.
+  await edit();
+  await fill({ name: 'renamed' });
+  await app.click(saveAndConnect);
+  await app.waitFor(`!${open} && ${count('.tab')} === 2 && ${count('.xterm')} === 2 && document.querySelector('.tab.active').textContent.includes('renamed')`);
+  assert.deepStrictEqual(await saved(), [['renamed', 'local']]);
+
+  // Enter is Save, not Save and connect.
+  await edit();
+  await app.eval('document.querySelector("#edit-form").elements.name.select()');
+  await app.type('entered');
+  await app.key('Enter', 'Enter', 13);
+  await app.waitFor(`!${open} && document.querySelector('#tree .conn').textContent.startsWith('entered')`);
+  await sleep(300);
+  assert.strictEqual(await app.eval(count('.tab')), 2);
+
+  // Main refuses a fingerprint that is not SHA-256: nothing is saved, so nothing is connected.
+  await edit();
+  await fill({ protocol: 'rdp', host: 'win.test', gatewayHost: 'gw.test', serverFingerprint: 'ab' });
+  await app.eval(`(() => { document.querySelector('#edit-form [name=viaGateway]').click(); document.querySelector('${saveAndConnect}').click(); })()`);
+  await app.waitFor(`/fingerprint must be the SHA-256/.test(document.querySelector('#toast').textContent)`);
+  await sleep(300);
+  assert.strictEqual(await app.eval(count('.tab')), 2);
+  assert.deepStrictEqual(await saved(), [['entered', 'local']]);
+});
+
 // Ending the shell yourself closes its pane; a split keeps its other sessions, and the last one takes the tab with it.
 test('typing exit closes the session\'s pane, and the tab with its last one', async (t) => {
   const app = await launch();
