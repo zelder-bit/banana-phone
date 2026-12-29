@@ -1,5 +1,6 @@
 // Remote desktops (RDP, VNC) through Guacamole: opening one in a pane, and what its menus offer.
 import Guacamole from '../node_modules/guacamole-common-js/dist/esm/guacamole-common.js';
+import { el, toast } from './ui.js';
 import { shareClipboard, clean } from './clipboard.js';
 import { sharingText, keysymsOf } from './shared.mjs';
 
@@ -8,7 +9,7 @@ import { sharingText, keysymsOf } from './shared.mjs';
 const CTRL_ALT_DEL = [0xFFE3, 0xFFE9, 0xFFFF];
 export const isDesk = (p) => !!p?.guac && !p.failed; // a remote desktop whose session has not failed
 
-// `app` is what this needs from the page: el, status, toast, closePane, unfull, showPane, and
+// `app` is what this needs from the page: status, closePane, unfull, showPane, and
 // gotClient(p), called once a pane has its Guacamole client.
 export function remoteDesktops(app) {
   async function openRemote(p, c) {
@@ -17,18 +18,18 @@ export function remoteDesktops(app) {
     // What this session can reach on this computer is said out loud and stays on the pane's header.
     const folders = shared?.folders;
     const sharing = folders && sharingText(folders, c.host);
-    if (notice || sharing) app.toast([notice, sharing].filter(Boolean).join(' · '), 12000); // long enough to compare the fingerprint
+    if (notice || sharing) toast([notice, sharing].filter(Boolean).join(' · '), 12000); // long enough to compare the fingerprint
     if (sharing) {
       p.root.classList.add('sharing'); // keeps the header, and so the label, even when the pane has the tab to itself
       const writable = folders.filter((s) => s.writable).length;
       const label = `${folders.length > 1 ? `${folders.length} shared folders` : 'shared folder'}: ${writable === folders.length ? 'writable' : writable ? `${writable} writable` : 'read-only'}`;
-      p.root.querySelector('.pane-head .t').after(app.el('span', { className: 'shared', textContent: label, title: sharing }));
+      p.root.querySelector('.pane-head .t').after(el('span', { className: 'shared', textContent: label, title: sharing }));
     }
     if (p.closed) return; // pane closed while guacd was starting
     const [base, query] = url.split('?');
     const client = new Guacamole.Client(new Guacamole.WebSocketTunnel(base));
     const display = client.getDisplay();
-    const wrap = app.el('div', { className: 'remote' }, display.getElement());
+    const wrap = el('div', { className: 'remote' }, display.getElement());
     p.body.append(wrap);
     p.body.tabIndex = 0;
     p.guac = client;
@@ -89,8 +90,8 @@ export function remoteDesktops(app) {
   // the Windows sign-in screen, a UAC prompt, a console with no clipboard.
   async function typeClipboard(p) {
     const text = clean((await window.bp.clipboardRead()) || '');
-    if (!text) return app.toast('The clipboard has no text to type');
-    if (text.length > 2000) return app.toast('The clipboard is too long to type (over 2000 characters)');
+    if (!text) return toast('The clipboard has no text to type');
+    if (text.length > 2000) return toast('The clipboard is too long to type (over 2000 characters)');
     if (!isDesk(p)) return; // the session ended while the clipboard was being read
     for (const k of keysymsOf(text)) { p.guac.sendKeyEvent(1, k); p.guac.sendKeyEvent(0, k); }
     app.showPane(p);

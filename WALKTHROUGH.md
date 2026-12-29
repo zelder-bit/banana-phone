@@ -68,21 +68,29 @@ Two rules shape the whole design:
 ```
 banana-phone/
 ├── package.json        dependencies, npm scripts, AppImage settings
-├── main.js             Electron main process: window, IPC handlers, SSH, local shells
+├── main.js             Electron main process: window, IPC handlers, dialogs
+├── shells.js           terminal sessions: SSH and local shells
 ├── preload.js          exposes a safe `window.bp` API to the page
 ├── store.js            load/save connections.json, search, bulk update (pure logic)
+├── knownhosts.js       known_hosts.json: the host keys and certificates trusted so far
 ├── guacd.js            starts guacd (Docker, or the installed one), runs the bridge, makes tokens
+├── docker.js           calls the docker program; which guacd image is run
+├── sharebox.js         shared folders: a guacd container of its own for each connection that shares
+├── certificate.js      reads the certificate of an RDP server or gateway, and looks up addresses
 ├── pagefilter.js       on the bridge: drops the page's requests for files before guacd sees them
 ├── share.js            shared folders: which folders may be shared, what the user agreed to (pure logic)
 ├── updater.js          finds, downloads, checks and installs a new release's AppImage (no Electron code)
 ├── store.test.js       tests for store.js
+├── knownhosts.test.js  tests for knownhosts.js
 ├── updater.test.js     tests for updater.js
-├── guacd.test.js       tests for tokens, the RDP identity check and shared folders' containers
+├── guacd.test.js       tests for tokens, connection settings, the bridge and shared folders' containers
+├── certificate.test.js tests for certificate.js, against a fake RDP server
 ├── share.test.js       tests for share.js
 ├── layout.test.js      tests for renderer/layout.mjs
 ├── scripts/
 │   ├── check-walkthrough.js   CI check that this document matches the code
-│   ├── ui.e2e.js       end-to-end test: drives the real app's window (tabs, splits, dialogs)
+│   ├── ui.e2e.js       end-to-end test of the real app's window (tabs, splits, dialogs)
+│   ├── ui-driver.js    what that test drives the app with: start it, click, type, wait
 │   ├── share.itest.js  integration test for shared folders: real Docker, guacd and an RDP server
 │   └── make-banana-gif.py     rebuilds the typing-banana GIF from its source video (not part of the app)
 ├── .github/workflows/ci.yml   runs the tests and that check on every push / PR
@@ -98,7 +106,11 @@ banana-phone/
 └── renderer/           everything the window shows
     ├── index.html      layout and dialogs
     ├── fruit.css       theme (light "orchard" and dark "night grove")
-    ├── app.js          all interface behaviour, except remote desktops
+    ├── app.js          the page: sidebar, tabs and panes, quick search, shortcuts
+    ├── ui.js           small pieces of interface every part uses: elements, messages, menu, drag and drop
+    ├── edit.js         the edit dialog: a new connection, or changes to a saved one
+    ├── bulk.js         the bulk edit dialog
+    ├── terminal.js     terminal panes (SSH and local shells, through xterm.js)
     ├── remote.js       remote desktop panes (RDP, VNC through Guacamole) and their menu actions
     ├── update.js       the Update button, the version in the sidebar, and the update dialog
     ├── clipboard.js    copy/paste between this computer and remote desktops
@@ -112,18 +124,24 @@ banana-phone/
 Who loads whom:
 
 ```
-electron .  ──▶ main.js ──require──▶ store.js ──require──▶ renderer/shared.mjs
-                  │      └─require──▶ guacd.js, share.js, updater.js, ssh2, node-pty   (guacd.js and share.js require store.js too, for the gateway's port)
+electron .  ──▶ main.js ─┬─ store.js ──▶ renderer/shared.mjs
+                  │      ├─ knownhosts.js ──▶ store.js
+                  │      ├─ shells.js ──▶ ssh2, node-pty, knownhosts.js
+                  │      ├─ share.js ──▶ renderer/shared.mjs
+                  │      ├─ guacd.js ──▶ guacamole-lite, pagefilter.js, docker.js, sharebox.js, certificate.js, renderer/shared.mjs
+                  │      ├─ sharebox.js ──▶ docker.js
+                  │      ├─ certificate.js
+                  │      └─ updater.js
                   │
                   └─ new BrowserWindow({ preload: preload.js })
                            │
                            └─ loads renderer/index.html
                                      ├─ <link> fruit.css, xterm.css
                                      └─ <script type="module"> app.js
-                                              └─ import xterm, addon-fit, clipboard.js,
-                                                        shared.mjs, layout.mjs, update.js, remote.js
-                                                                                  └─ import guacamole-common-js,
-                                                                                            clipboard.js, shared.mjs
+                                              └─ import ui.js, shared.mjs, layout.mjs, edit.js, bulk.js, update.js,
+                                                        terminal.js, which imports xterm, addon-fit, clipboard.js, and
+                                                        remote.js, which imports guacamole-common-js, clipboard.js, shared.mjs
+                                                        (ui.js is also imported by edit.js, bulk.js, update.js, terminal.js and remote.js)
 ```
 
 `shared.mjs` is the one file both sides load. It holds small pure helpers, `FRUITS` (the fruit pictures), `ICONS` (what a folder icon may be: `crate` plus `FRUITS`), `inFolder` and `parentOf` (the folder-path rules), `account` (which server and account a saved password is for), `matches` (the search rule), `clipboardWord` and `clipboardWays` (what a connection's clipboard choice allows, which `guacd.js` loads too) and `sharingText` (what the page says when a session shares a folder, [§8](#shared-folders-which-folders-and-who-agrees)), so there is one copy of each instead of one in the store and another in the page that could quietly drift apart. The page imports it as an ES module; `store.js` loads it with plain `require()`, which recent Node and Electron allow for an ES module with no top-level `await`.
@@ -429,8 +447,6 @@ The edit dialog says what will happen. Its password box shows `(unchanged)` or `
 
 ```js
 const { app, BrowserWindow, ipcMain, safeStorage, Menu, dialog, clipboard, net, shell } = require('electron');
-const { Client } = require('ssh2');
-const pty = require('node-pty');
 const store = require('./store');
 const guacd = require('./guacd');
 
@@ -560,6 +576,12 @@ The page sends the new password in plain text over IPC (it lives in your own pro
 
 ### SSH sessions
 
+SSH and local shells are in `shells.js`. `main.js` hands it what it needs, the way `app.js` does for the page's files:
+
+```js
+const { openSsh, openLocal } = shells({ send, sessions, dec, trust: (id, fp) => knownhosts.trust(HOSTS, id, fp), confirmChanged });
+```
+
 ```js
 function openSsh(id, conn, cols, rows, start) {
   const client = new Client();
@@ -612,23 +634,23 @@ Connecting:
 ```js
     catch (e) { throw new Error(`Could not read key ${conn.keyPath}: ${e.message}`); }
 ```
-* `hostVerifier` implements **trust on first use** (the same idea as `~/.ssh/known_hosts`). The bookkeeping is shared with RDP certificates (see [Opening a session](#opening-a-session)):
+* `hostVerifier` implements **trust on first use** (the same idea as `~/.ssh/known_hosts`). The bookkeeping is shared with RDP certificates (see [Opening a session](#opening-a-session)), and is in `knownhosts.js`. Its functions take the file's path first, the way `store.load(file)` does, so `knownhosts.test.js` can try them on a file of its own:
 
 ```js
 // An unreadable file must not count as "no hosts known": that would silently re-trust every server.
-function knownHosts() {
-  try { return JSON.parse(fs.readFileSync(HOSTS, 'utf8')); }
+function knownHosts(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) {
     if (e.code === 'ENOENT') return {};
-    throw new Error(`${HOSTS} is unreadable (${e.message}); fix or delete it to trust servers anew`);
+    throw new Error(`${file} is unreadable (${e.message}); fix or delete it to trust servers anew`);
   }
 }
-const saveHosts = (hosts) => store.save(HOSTS, hosts); // atomic write, mode 600
+const saveHosts = (file, hosts) => store.save(file, hosts); // atomic write, mode 600
 
-function trust(id, fp) {
-  const hosts = knownHosts();
+function trust(file, id, fp) {
+  const hosts = knownHosts(file);
   const saved = hosts[id];
-  if (!saved) { hosts[id] = fp; saveHosts(hosts); }
+  if (!saved) { hosts[id] = fp; saveHosts(file, hosts); }
   return saved;
 }
 ```
@@ -664,7 +686,7 @@ async function confirmChanged(id, what, host, saved, fp, also = '') {
 ```
 
 * `dialog.showMessageBox` shows a native warning dialog over the window, with both fingerprints. It returns a Promise of `{ response }`, the index of the button you pressed.
-* `defaultId: 0` makes **Cancel** the button Enter presses, and `cancelId: 0` is what Esc or closing the dialog counts as. Refusing is therefore the default, and trusting takes a deliberate click. Only then is the new fingerprint saved over the old one.
+* `defaultId: 0` makes **Cancel** the button Enter presses, and `cancelId: 0` is what Esc or closing the dialog counts as. Refusing is therefore the default, and trusting takes a deliberate click. Only then is the new fingerprint saved over the old one (`knownhosts.replace`).
 * `const { response } = await …` waits for your answer and **destructures** the `response` property out of the result object.
 
 `ssh2` lets the check take its time. A `hostVerifier` that takes a second parameter, `verify`, may answer later by calling `verify(true)` or `verify(false)`, and the handshake waits until then. `.then(onOk, onError)` runs the first function with the dialog's answer, or the second if showing the dialog failed, which also refuses. The handshake still has an overall limit, `readyTimeout` (20 seconds, which also covers reaching the server at all). If you take longer to answer, that session ends, but a key you trust is still saved, so opening the connection again goes straight through. `try { verify(ok); } catch {}` is there because ssh2 throws if it is answered after it gave up.
@@ -675,13 +697,18 @@ Fingerprints live in `~/.config/banana-phone/known_hosts.json`. To make banana-p
 ipcMain.handle('store:forgetHost', (_e, connId) => {
   const c = data.connections.find((x) => x.id === connId);
   if (!c) return false;
-  const hosts = knownHosts();
-  const id = c.protocol === 'rdp' ? rdpId(c) : sshId(c);
+  return knownhosts.forget(HOSTS, c.protocol === 'rdp' ? rdpId(c) : sshId(c));
+});
+```
+
+```js
+function forget(file, id) {
+  const hosts = knownHosts(file);
   if (!(id in hosts)) return false;
   delete hosts[id];
-  saveHosts(hosts);
+  saveHosts(file, hosts);
   return true;
-});
+}
 ```
 
 `id in hosts` is `true` if the object has that key (`!(…)` negates it, so nothing is rewritten when there was nothing to forget). `delete hosts[id]` removes it. SSH entries are stored as `host:port` and RDP ones as `rdp host:port`, so one server can have both.
@@ -741,7 +768,7 @@ ipcMain.handle('session:open', async (_e, connId, cols = 80, rows = 24, run) => 
     // guacd then accepts only that exact certificate on its own connection.
     const { who, label, read, gateway } = identityOf(conn); // the server itself, or the gateway in front of it
     const { fp, cert } = await read();
-    const saved = trust(rdpId(conn), fp);
+    const saved = knownhosts.trust(HOSTS, rdpId(conn), fp);
     const also = Array.isArray(conn.shares) ? `\n\nThis connection shares with the server: ${conn.shares.map((s) => share.visible(s?.path)).join(', ')}` : '';
     if (saved && saved !== fp && !(await confirmChanged(rdpId(conn), 'certificate', label, saved, fp, also))) {
       throw new Error(`The certificate of ${who} has changed and was not trusted, so banana-phone did not connect. Expected SHA256 ${saved}, got ${fp}.`);
@@ -932,6 +959,8 @@ const docker = (args) => new Promise((resolve, reject) =>
         : resolve(stdout.trim())));
 ```
 
+(`docker` and `IMAGE` are in `docker.js`, because the shared folders' containers need them too.)
+
 * `new Promise((resolve, reject) => …)` wraps old-style **callback** code (`execFile` calls a function when done) into a Promise, so callers can simply `await docker([...])`.
 * `execFile` runs a program with an **argument array**, not a shell command string. Nothing in the arguments can be misread as shell syntax, which avoids injection bugs.
 
@@ -1052,7 +1081,7 @@ function ensureBridge() {
   bridge = new Promise((resolve) => {
     const server = bridgeServer = new GuacamoleLite(
       { host: '127.0.0.1', port: 0, verifyClient },
-      { host: '127.0.0.1', port: GUACD_PORT }, // where a token goes unless it names another guacd (a shared folder's, below)
+      { host: '127.0.0.1', port: GUACD_PORT }, // where a token goes unless it names another guacd (a shared folder's, from sharebox.js)
       { crypt: { cypher: 'AES-256-CBC', key }, log: { level: 'ERRORS' }, maxInactivityTime: 0 },
     );
     server.webSocketServer.on('listening', () => resolve(server.webSocketServer.address().port));
@@ -1161,7 +1190,7 @@ ClientConnection.prototype.sendMessageToGuacd = function (message) {
 
 ### Checking the RDP server's identity
 
-Every RDP connection starts the same way: the client sends a short binary *Connection Request* saying which security it supports, the server answers which one it picked, and if that is TLS (or NLA, which runs inside TLS) both sides switch to TLS. The server's TLS certificate is its identity. `rdpFingerprint` performs just that opening and reads the certificate, without logging in. The real work happens in `probeRdp`:
+Every RDP connection starts the same way: the client sends a short binary *Connection Request* saying which security it supports, the server answers which one it picked, and if that is TLS (or NLA, which runs inside TLS) both sides switch to TLS. The server's TLS certificate is its identity. `rdpFingerprint` performs just that opening and reads the certificate, without logging in. It lives in `certificate.js`, with everything else that reads a certificate. The real work happens in `probeRdp`:
 
 ```js
 function probeRdp(host, port, tlsOptions) {
@@ -1231,7 +1260,7 @@ The fix asks for exactly what the certificate permits. TLS 1.2 with **RSA key ex
 * `.catch(() => { throw … })` replaces the retry's error, if it fails too, with one naming the real cause: a server can turn RSA key exchange off, and then this certificate cannot be read at all.
 * `{ ...tlsOptions }` spreads the options into the `tls.connect` call: nothing for the first try, the TLS 1.2 limits for the retry.
 
-Plain Node also uses OpenSSL, so the unit tests would pass even with the bug. `npm run test:electron` runs `guacd.test.js` inside Electron's runtime (`ELECTRON_RUN_AS_NODE=1` makes the Electron binary behave like `node`), where a certificate made with `-addext keyUsage=keyEncipherment,dataEncipherment` reproduces the Windows case. CI runs it in the `ui` job, which already has Electron.
+Plain Node also uses OpenSSL, so the unit tests would pass even with the bug. `npm run test:electron` runs `certificate.test.js` and `guacd.test.js` inside Electron's runtime (`ELECTRON_RUN_AS_NODE=1` makes the Electron binary behave like `node`), where a certificate made with `-addext keyUsage=keyEncipherment,dataEncipherment` reproduces the Windows case. CI runs it in the `ui` job, which already has Electron.
 
 The app then hands both results to guacd, so that FreeRDP (the RDP library inside guacd) accepts **exactly** that certificate, over exactly that kind of security, on its own connection:
 
@@ -1303,7 +1332,7 @@ function remoteSettings(conn, password, cert, share, { gateway } = {}) {
 }
 ```
 
-**Why the app looks up the name, not guacd.** guacd usually runs inside a Docker container, and Docker gives the container only a copy of the host's `/etc/resolv.conf` (the list of DNS servers). Your own machine resolves names through more than that: `/etc/hosts`, mDNS for `.local` names, and DNS servers a VPN sets for particular domains (*split DNS*, e.g. "ask the office DNS server about `*.prod.example.com`"). The container sees none of those, so a private name that works in Remmina or `ping` could fail in guacd. `resolveHost` looks the name up in the app, through the same system resolver every other program uses (`dns.promises.lookup` calls the C library's `getaddrinfo`), and hands guacd the address instead.
+**Why the app looks up the name, not guacd** (`resolveHost`, in `certificate.js`)**.** guacd usually runs inside a Docker container, and Docker gives the container only a copy of the host's `/etc/resolv.conf` (the list of DNS servers). Your own machine resolves names through more than that: `/etc/hosts`, mDNS for `.local` names, and DNS servers a VPN sets for particular domains (*split DNS*, e.g. "ask the office DNS server about `*.prod.example.com`"). The container sees none of those, so a private name that works in Remmina or `ping` could fail in guacd. `resolveHost` looks the name up in the app, through the same system resolver every other program uses (`dns.promises.lookup` calls the C library's `getaddrinfo`), and hands guacd the address instead.
 
 * `{ ...conn, ...names }` makes a copy of the connection with `host` replaced by its address (the *spread* syntax), so the saved connection keeps its name. Through a gateway it is the gateway's name that is replaced instead, see [below](#through-a-remote-desktop-gateway).
 * `{ gateway } = {}` as the last parameter takes an object of options and picks `gateway` out of it; `= {}` lets callers leave it out altogether.
@@ -1337,7 +1366,7 @@ Good practice is to keep the RDP port (3389) off the internet and let people in 
 
 So a connection through a gateway has **two** certificates, and each is checked its own way:
 
-* **The gateway's** can be read from here. `tlsFingerprint` connects to it the way a browser would and returns the fingerprint of the certificate it shows. `main.js` then treats it like any other: saved on first use, a warning dialog if it changes.
+* **The gateway's** can be read from here. `tlsFingerprint` (in `certificate.js`) connects to it the way a browser would and returns the fingerprint of the certificate it shows. `main.js` then treats it like any other: saved on first use, a warning dialog if it changes.
 * **The server's** cannot be read from here, and guacd does not report what it saw. So you write it in the connection: the edit dialog has a field for the server's SHA-256 fingerprint, and a gateway connection without one does not connect. (An easy way to get it: connect to the server once directly, from inside its network; banana-phone shows the fingerprint when it saves it.)
 
 ```js
@@ -1366,11 +1395,11 @@ function identityOf(conn) {
   const gw = gatewayOf(conn);
   if (!gw) {
     return { who: conn.host, label: `${conn.host}:${conn.port || 3389}`,
-      read: async () => { const cert = await guacd.rdpFingerprint(conn.host, conn.port || 3389); return { fp: cert.fingerprint, cert }; } };
+      read: async () => { const cert = await certificate.rdpFingerprint(conn.host, conn.port || 3389); return { fp: cert.fingerprint, cert }; } };
   }
   if (!conn.serverFingerprint) throw new Error(`To connect through the gateway ${conn.gatewayHost}, edit the connection and fill in the server's certificate fingerprint (SHA-256).`);
   return { who: `the gateway ${conn.gatewayHost}`, label: `the gateway ${gw}`,
-    read: async () => ({ fp: await guacd.tlsFingerprint(conn.gatewayHost, store.gatewayPort(conn)), cert: { fingerprint: conn.serverFingerprint, nla: true } }),
+    read: async () => ({ fp: await certificate.tlsFingerprint(conn.gatewayHost, store.gatewayPort(conn)), cert: { fingerprint: conn.serverFingerprint, nla: true } }),
     gateway: (fp) => ({ fingerprint: fp, password: dec(conn.gatewayPassword) }) };
 }
 ```
@@ -1384,7 +1413,7 @@ const gatewayOf = (c) => (c.gatewayHost ? `${c.gatewayHost}:${store.gatewayPort(
 const rdpId = (c) => (c.gatewayHost ? `rdgw ${gatewayOf(c)}` : `rdp ${c.host}:${c.port || 3389}`);
 ```
 
-`rdpId` is the name a certificate is remembered under in `known_hosts.json`. For a gateway connection it names the gateway, so several servers behind one gateway share one remembered certificate, and **Forget saved key** forgets the gateway's.
+`rdpId` (in `knownhosts.js`, like `gatewayOf`) is the name a certificate is remembered under in `known_hosts.json`. For a gateway connection it names the gateway, so several servers behind one gateway share one remembered certificate, and **Forget saved key** forgets the gateway's.
 
 guacd is then given both fingerprints (in `remoteSettings`):
 
@@ -1439,6 +1468,8 @@ export const gatewayWho = (c) => JSON.stringify([c.gatewayHost || '', gatewayPor
 **Not yet tried against a real gateway.** The settings and the checks around them are tested; a session through an actual Remote Desktop Gateway is not, as none was at hand when this was written.
 
 ### Shared folders: a guacd of its own
+
+The code in this section and the next is in `sharebox.js`. `guacd.js` uses only a few names from it: `ensureShare` and `hold` when a connection opens, and two when the app quits.
 
 `drive-path` is a folder where **guacd** runs, which is inside a container, so a folder of yours has to be mounted into one. A mount cannot be added to a running container, and the one guacd on port 4822 serves every pane. So a connection that shares folders gets its own guacd, in its own container. `share` is what `main.js` hands over: `{ id, server, folders }`, with one `{ path, writable, dev, ino, name }` for each folder (`share.js`, below, makes them).
 
@@ -1609,13 +1640,13 @@ function startShare(share) {
 }
 ```
 
-* `shareEntry(name)` gives the record the app keeps for that container, making it the first time: `{ starting: null, up: false, sock: null, held: 0, idle: null, stopping: null }`. Each field is explained once, in a comment above the `shares` Map in `guacd.js`.
+* `shareEntry(name)` gives the record the app keeps for that container, making it the first time: `{ starting: null, up: false, sock: null, held: 0, idle: null, stopping: null }`. Each field is explained once, in a comment above the `shares` Map in `sharebox.js`.
 * The container's name comes from `shareName`: `banana-phone-guacd-<your user number>-<this launch's process id>-<12 hex digits>`, the digits being a SHA-256 hash of the connection's id, its server, and every folder with whether it is writable. Sessions of the same connection to the same server use one container; another connection, another server, another list of folders, or the same folder shared read-only instead of writable, gets another.
 * `shareBlocker` is told the share is writable only when **every** folder in it is (`every`): one read-only folder in the list is enough for the Engine 25 question to be asked.
 * The same `starting ||=` pattern as `ensureGuacd` makes four panes opened at once share one start-up.
 * `nc -z` only tests whether the port accepts connections. It is the same command the image's own health check runs.
 * `sweep` removes containers left over from a launch that crashed: ones with your user number whose process id is no longer running (`process.kill(pid, 0)` sends no signal, it only reports whether the process exists). It runs when the app starts and again before the first share. A second banana-phone that is still running, with another profile for instance, keeps its containers. Then it removes the networks of those same launches, in that order: Docker refuses to remove a network that still has a container on it.
-* `stopGuacd` stops every share's container on quit, then removes this launch's network and deletes the socket folder. Unlike the ordinary guacd, nothing else can be using them. Before the stop it kills the `docker exec` of every session still open (`execs`, filled in `relay`): `docker stop` waits for an attached `docker exec` to finish, and `stopGuacd` blocks until the stop returns, so nothing could have passed the bytes on. A session left open at quit used to hold the stop up until it gave up after ten seconds, with the container (and now the network) still there.
+* `stopGuacd` stops every share's container on quit, then removes this launch's network and deletes the socket folder. Unlike the ordinary guacd, nothing else can be using them. Before the stop it kills the `docker exec` of every session still open (`execs`, filled in `relay`): `docker stop` waits for an attached `docker exec` to finish, and `stopGuacd` blocks until the stop returns, so nothing could have passed the bytes on. `sharebox.js` gives `stopGuacd` a function for each side of that stop, `endShareSessions` before it and `forgetShares` after it, so that one `docker stop` ends all containers at once. A session left open at quit used to hold the stop up until it gave up after ten seconds, with the container (and now the network) still there.
 * `await s.stopping` belongs to the next section: a container that is no longer used is removed, and a start that arrives during the removal waits for it. Awaiting `undefined` (no removal has ever happened) continues at once.
 
 **Is it the right folder?** Docker mounts a *path*, and `share.js` (below) checked a path a moment earlier. In between, the path can be made to lead somewhere else: anyone who can write to a folder above the shared one can swap it for a link to, say, your home folder, and Docker, running as root, would follow it. So the folder is not trusted by its path but by what the kernel uses to tell folders apart, its **device and inode numbers**:
@@ -1787,7 +1818,7 @@ function pin(input, { home = os.homedir(), keep = [] } = {}) {
 }
 ```
 
-* **The folder is opened once, and everything is asked of the open folder.** `fs.openSync` returns a *file descriptor* (`fd`), a handle the kernel keeps pointing at that one folder whatever happens to its name afterwards. `/proc/self/fd/<fd>` is a link the kernel maintains to the real location of whatever the handle holds, with every symlink already followed; `fstat` reads the handle's device and inode numbers. So the path the rules judge and the numbers `guacd.js` later compares belong to the same folder for certain. Looking the path up twice (once to resolve it, once to inspect it) would leave a gap in which it could be redirected.
+* **The folder is opened once, and everything is asked of the open folder.** `fs.openSync` returns a *file descriptor* (`fd`), a handle the kernel keeps pointing at that one folder whatever happens to its name afterwards. `/proc/self/fd/<fd>` is a link the kernel maintains to the real location of whatever the handle holds, with every symlink already followed; `fstat` reads the handle's device and inode numbers. So the path the rules judge and the numbers `sharebox.js` later compares belong to the same folder for certain. Looking the path up twice (once to resolve it, once to inspect it) would leave a gap in which it could be redirected.
 * The real path is also what gets saved, so the folder you see in the dialog, the one you agree to and the one that is mounted are the same. A harmless-looking link to `~/.ssh` is judged, and shown, as `~/.ssh`.
 * The rules are about *your* secrets. guacd runs as you with no extra powers, so a share can never show the remote side more than you can read yourself; what needs guarding is what you can read and would not hand over: the home folder as a whole, its hidden folders (`~/.ssh`, `~/.gnupg`, `~/.config`, browser profiles), `~/snap`, and banana-phone's own folder with `connections.json` and `known_hosts.json` (`keep`, passed in by `main.js` so this file stays free of Electron and easy to test).
 * `home` may be a list. `main.js` passes two: the home folder the environment names (`$HOME`) and the one the system has on record for your account, so starting the app with an unusual `$HOME` does not leave the real one unprotected. `[].concat(home)` turns one value or a list into a list.
@@ -1858,7 +1889,7 @@ function driveNames(paths) {
 }
 ```
 
-* **Every folder passes every rule**: `pin` throws for the first one that may not be shared, and then nothing is saved or mounted. Each answer carries that folder's own device and inode numbers, which `guacd.js` checks one by one.
+* **Every folder passes every rule**: `pin` throws for the first one that may not be shared, and then nothing is saved or mounted. Each answer carries that folder's own device and inode numbers, which `sharebox.js` checks one by one.
 * **No folder twice, and none inside another.** The same folder under two names is caught by its numbers, at connect, when `pinAll` has them; at save only the paths as written are compared. A folder and one inside it are refused together because the same files would then be reachable twice, perhaps read-only by one name and writable by the other, and the question could not say which is true.
 * **`MOST` is 8.** The list comes from the page, and the question has to name every folder. A list too long to read is not one a person can agree to.
 * **Names.** With several folders the drive holds one folder for each, called what the folder is called (`path.basename`). Two folders called `Documents` become `Documents` and `Documents (2)`. Capitals are ignored when comparing, because Windows ignores them: `documents` beside `Documents` would be one name there. Characters Windows does not allow in a name become `_`, and a name Windows keeps for a device (`CON`, `NUL`, `COM1` …) gets a `_` after it. The names follow the order of the list, which is one reason the order is part of what you agree to.
@@ -1963,7 +1994,7 @@ function agreementKey() {
 * **Why a signature and not a plain hash.** Everything the agreement covers is written in `connections.json` and `known_hosts.json`. A plain hash of those could be worked out by anything able to write the files (a restored backup, a sync tool, another program running as you) and written in beside them. An HMAC also needs a key. `agreementKey` makes 32 random bytes the first time, and stores them the way passwords are stored: encrypted by the system keyring (`enc`), in `share-key.json`. If the key cannot be read, a new one is made and every share is simply asked about again; if it cannot be saved, it lasts until the app quits. Without a keyring the key is only obfuscated, as passwords are, and the sidebar warning about that applies here too.
 * **An agreement cannot be saved in, and does not come back.** `store:save` drops any `shareOk` the page sends, `upsert` never takes one from what it is given, and `publicView` does not show it to the page. `upsert` and `bulkUpdate` also compare `agreedTo(connection)` (the same fields, minus the certificate) before and after every change and delete `shareOk` when it differs. Without that, an agreement to a *writable* share would sit in the file after you made the share read-only, and a page that switched it back would find it still valid.
 * **The name in the dialog is the name that is dialled.** Name lookups quietly treat look-alike and invisible characters as ordinary ones (`ℓocalhost` reaches `localhost`), and a name with one Cyrillic letter is a different server that reads the same. A host that is not plain ASCII is therefore not shared with at all. The account is shown through `plain` (in `share.js`), which replaces anything that is not a visible ASCII character, so it cannot add lines to the dialog or run right to left.
-* Every folder is pinned again here (`pinAll`) and must still *be* its saved path. If a folder in a path has been replaced by a link since you agreed, its real path differs and the session refuses to open. The numbers from this pin travel with the share to `guacd.js`, which checks them against what Docker mounted.
+* Every folder is pinned again here (`pinAll`) and must still *be* its saved path. If a folder in a path has been replaced by a link since you agreed, its real path differs and the session refuses to open. The numbers from this pin travel with the share to `sharebox.js`, which checks them against what Docker mounted.
 * The answer counts only for what the dialog showed. A system dialog takes time, and the connection could be saved or bulk-edited while it is open; if it is no longer the same object with the same hash, nothing is shared.
 * `shareFor` runs after the certificate check, so "this server" means the one whose identity was just verified.
 
@@ -2015,7 +2046,8 @@ document.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = () => b.c
     d.onclose = () => { if (!d.open) res(null); }; // Esc/Cancel; a late close arriving after a reopen is ignored
 ```
 
-* The edit dialog has two submit buttons, **Save** and **Save and connect**; the event's `submitter` is the one that was pressed. Save comes first in the HTML, so Enter only saves. Save and connect saves in the same way, then opens the saved connection in a new tab, as a double-click in the sidebar does. A session that is already open stays as it is. If main refuses the save, `await` throws, so nothing is connected:
+* The edit dialog is in `renderer/edit.js`. `editConn` fills it in, shows it and saves; three functions each look after a part (`passwordHints`, `shareRows`, `editCmds`), and `readForm` turns the filled-in form back into a connection.
+* It has two submit buttons, **Save** and **Save and connect**; the event's `submitter` is the one that was pressed. Save comes first in the HTML, so Enter only saves. Save and connect saves in the same way, then opens the saved connection in a new tab, as a double-click in the sidebar does. A session that is already open stays as it is. If main refuses the save, `await` throws, so nothing is connected:
 
 ```js
     const v = await window.bp.save(conn); // a refused save rejects (toasted), and nothing is connected
@@ -2182,30 +2214,37 @@ The left of the top bar holds two pictures instead of the app's name:
 ### Imports and helpers
 
 ```js
-import { Terminal } from '../node_modules/@xterm/xterm/lib/xterm.mjs';
-import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
-import { clean } from './clipboard.js';
-import { FRUITS, ICONS, inFolder, parentOf, matches, account, gatewayWho } from './shared.mjs';
+import { $, el, icon, toast, errText, menu, ask, dropZone } from './ui.js';
+import { FRUITS, ICONS, inFolder, parentOf, matches } from './shared.mjs';
+import { termTheme, terminals } from './terminal.js';
 import { isDesk, remoteDesktops } from './remote.js';
+import { editDialog } from './edit.js';
+import { bulkDialog } from './bulk.js';
 import { leaves, preset, kindOf, append, insert, map } from './layout.mjs';
+```
 
-const $ = (s) => document.querySelector(s);
-const el = (tag, props = {}, ...kids) => {
+Of these, `ui.js` holds pieces of interface that know nothing about connections, tabs or sessions, so every other file of the page can use them. Two of them are everywhere:
+
+```js
+export const $ = (s) => document.querySelector(s);
+export const el = (tag, props = {}, ...kids) => {
   const n = Object.assign(document.createElement(tag), props);
   n.append(...kids.filter((k) => k != null));
   return n;
 };
 ```
 
-* `import { Terminal } from '…'` is ES-module syntax: take the export named `Terminal`. Without braces, as in `remote.js`'s `import Guacamole from '…'`, it takes the module's **default** export.
+* `import { termTheme } from '…'` is ES-module syntax: take the export named `termTheme`. Without braces, as in `remote.js`'s `import Guacamole from '…'`, it takes the module's **default** export.
 * There is no bundler (webpack, vite…). The page imports the libraries' ready-made ES-module files straight from `node_modules`, which keeps the build to zero steps.
 * `./shared.mjs` is the helper file `store.js` also loads (see [§2](#2-the-files-and-how-they-fit-together)), so the page and the store agree on folder paths, search and the fruit list by construction.
-* `./remote.js` holds the remote desktop panes (see [Remote desktop panes](#remote-desktop-panes-guacamole)).
+* `./ui.js` also has `icon` (a connection type's fruit), `toast` and `errText` (see [Errors you can see](#errors-you-can-see)), `menu` (the right-click menu), `ask` (the box that asks for a name) and `dropZone` (see [the sidebar tree](#the-sidebar-tree)). It imports nothing, so it can never depend on the files that use it.
+* `./terminal.js` holds the terminal panes (see [Terminal panes](#terminal-panes-xtermjs)), and `./remote.js` the remote desktop panes (see [Remote desktop panes](#remote-desktop-panes-guacamole)).
+* `./edit.js` and `./bulk.js` hold the two big dialogs. They are set up like `remote.js`: `app.js` hands them what they need from the page.
 * `./layout.mjs` holds the split tree: the arrangement of a tab's panes (see [Tabs and panes](#tabs-and-panes-the-data-model)).
 * `$` is a short alias for `document.querySelector`.
 * `el('div', { className: 'pane' }, child1, child2)` creates an element, copies properties onto it, and appends children. `...kids` is a **rest parameter**: it collects all remaining arguments into an array.
 
-**Why `el` and `textContent` instead of building HTML strings?** Connection names, hosts and tags are your data. If code did `div.innerHTML = '<b>' + name + '</b>'`, a name like `<img src=x onerror=…>` would become live HTML. Setting `textContent` always treats the value as plain text. The whole file never writes user data through `innerHTML`.
+**Why `el` and `textContent` instead of building HTML strings?** Connection names, hosts and tags are your data. If code did `div.innerHTML = '<b>' + name + '</b>'`, a name like `<img src=x onerror=…>` would become live HTML. Setting `textContent` always treats the value as plain text. The page never writes user data through `innerHTML`.
 
 ### The sidebar tree
 
@@ -2261,7 +2300,7 @@ Dragging works on folders too (`bp/folder`). Every place something can be droppe
 ```js
 // Drag and drop, once. `types` are the drag kinds this node accepts; `where(e, kind)` says what a drop
 // here would do: nothing (falsy: not handled here, the event bubbles on), or { cls, drop(id) }.
-function dropZone(node, types, where) {
+export function dropZone(node, types, where) {
   const hit = (e) => { const k = types.find((t) => e.dataTransfer.types.includes(t)); const w = k && where(e, k); return w && { k, ...w }; };
   const clear = () => node.classList.remove('drop', 'drop-before');
   node.ondragover = (e) => {
@@ -2578,6 +2617,12 @@ The pane is shown **first** and filled afterwards, so you see "Connecting to …
 
 ### Terminal panes (xterm.js)
 
+Terminals live in `renderer/terminal.js`. It needs two things that belong to the page: closing a pane, and leaving full screen. `app.js` hands them over, as it does for [remote desktops](#remote-desktop-panes-guacamole):
+
+```js
+const { openTerm } = terminals({ closePane, unfull });
+```
+
 ```js
 async function openTerm(p, c, run) {
   const term = new Terminal({ fontFamily: 'ui-monospace, "DejaVu Sans Mono", monospace', fontSize: 14, cursorBlink: true, theme: termTheme() });
@@ -2645,13 +2690,13 @@ In the edit dialog, the **Saved commands** box (class `term-only`, hidden for RD
 
 ### Remote desktop panes (Guacamole)
 
-Remote desktops live in their own file, `renderer/remote.js`, so `app.js` stays a size you can read. The code needs a few things that belong to the page (making elements, the status message, toasts, closing a pane, leaving full screen, bringing a pane forward). It doesn't reach into `app.js` for them. `app.js` hands them over once, by name:
+Remote desktops live in their own file, `renderer/remote.js`, so `app.js` stays a size you can read. The code needs a few things that belong to the page (the status message, closing a pane, leaving full screen, bringing a pane forward). It doesn't reach into `app.js` for them. `app.js` hands them over once, by name:
 
 ```js
-const { openRemote, deskRows, sendCtrlAltDel } = remoteDesktops({ el, status, toast, closePane, unfull, showPane, gotClient: (p) => p === fsPane && fsControls() });
+const { openRemote, deskRows, sendCtrlAltDel } = remoteDesktops({ status, closePane, unfull, showPane, gotClient: (p) => p === fsPane && fsControls() });
 ```
 
-`remoteDesktops(app)` is a **factory**: a function that builds the remote-desktop functions around the `app` object it is given and returns them. Inside `remote.js`, those page helpers are called as `app.status(…)`, `app.toast(…)` and so on, so you can see at a glance which calls go back to the page. Passing them in, instead of `remote.js` importing from `app.js`, keeps the dependency one-way: `app.js` uses `remote.js`, never the other way round. `gotClient(p)` hands one decision back to the page, because full screen is the page's business: once a pane has its Guacamole client, the page checks whether that pane is the full-screen one and, if so, shows Ctrl+Alt+Del and the shared-folder label under the banana. `isDesk` needs nothing from the page, so it is a plain `export`.
+`remoteDesktops(app)` is a **factory**: a function that builds the remote-desktop functions around the `app` object it is given and returns them. Inside `remote.js`, those page helpers are called as `app.status(…)`, `app.closePane(…)` and so on, so you can see at a glance which calls go back to the page. Passing them in, instead of `remote.js` importing from `app.js`, keeps the dependency one-way: `app.js` uses `remote.js`, never the other way round. `gotClient(p)` hands one decision back to the page, because full screen is the page's business: once a pane has its Guacamole client, the page checks whether that pane is the full-screen one and, if so, shows Ctrl+Alt+Del and the shared-folder label under the banana. `isDesk` needs nothing from the page, so it is a plain `export`. Helpers that belong to no part of the page, such as `el` and `toast`, are imported from `ui.js` instead.
 
 
 ```js
@@ -2661,18 +2706,18 @@ async function openRemote(p, c) {
   // What this session can reach on this computer is said out loud and stays on the pane's header.
   const folders = shared?.folders;
   const sharing = folders && sharingText(folders, c.host);
-  if (notice || sharing) app.toast([notice, sharing].filter(Boolean).join(' · '), 12000); // long enough to compare the fingerprint
+  if (notice || sharing) toast([notice, sharing].filter(Boolean).join(' · '), 12000); // long enough to compare the fingerprint
   if (sharing) {
     p.root.classList.add('sharing'); // keeps the header, and so the label, even when the pane has the tab to itself
     const writable = folders.filter((s) => s.writable).length;
     const label = `${folders.length > 1 ? `${folders.length} shared folders` : 'shared folder'}: ${writable === folders.length ? 'writable' : writable ? `${writable} writable` : 'read-only'}`;
-    p.root.querySelector('.pane-head .t').after(app.el('span', { className: 'shared', textContent: label, title: sharing }));
+    p.root.querySelector('.pane-head .t').after(el('span', { className: 'shared', textContent: label, title: sharing }));
   }
   if (p.closed) return; // pane closed while guacd was starting
   const [base, query] = url.split('?');
   const client = new Guacamole.Client(new Guacamole.WebSocketTunnel(base));
   const display = client.getDisplay();
-  const wrap = app.el('div', { className: 'remote' }, display.getElement());
+  const wrap = el('div', { className: 'remote' }, display.getElement());
   p.body.append(wrap);
   …
   const mouse = new Guacamole.Mouse(display.getElement());
@@ -2733,8 +2778,8 @@ async function openRemote(p, c) {
   ```js
   async function typeClipboard(p) {
     const text = clean((await window.bp.clipboardRead()) || '');
-    if (!text) return app.toast('The clipboard has no text to type');
-    if (text.length > 2000) return app.toast('The clipboard is too long to type (over 2000 characters)');
+    if (!text) return toast('The clipboard has no text to type');
+    if (text.length > 2000) return toast('The clipboard is too long to type (over 2000 characters)');
     if (!isDesk(p)) return; // the session ended while the clipboard was being read
     for (const k of keysymsOf(text)) { p.guac.sendKeyEvent(1, k); p.guac.sendKeyEvent(0, k); }
     app.showPane(p);
@@ -2772,7 +2817,7 @@ One known limit, marked `shortcut:` in the code: if the local guacd itself dies 
 ### Errors you can see
 
 ```js
-const errText = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+export const errText = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 addEventListener('unhandledrejection', (e) => toast(errText(e.reason)));
 ```
 
@@ -2896,6 +2941,8 @@ Terminals get the usual Linux shortcuts, because plain Ctrl+C must stay "interru
 `attachCustomKeyEventHandler` lets the app see each key before xterm.js does; returning `false` means "handled, don't send this key to the shell". `term.paste` (rather than writing the text directly) uses *bracketed paste* when the shell supports it, so a pasted multi-line command is not run line by line by accident; `clean` makes sure the text cannot switch that protection off.
 
 ### Bulk edit dialog
+
+This dialog is in `renderer/bulk.js`. It gets two things from `app.js`: `refresh`, and `view()`, which returns the list as it is at that moment.
 
 ```js
 async function bulkPreview() {
@@ -3053,6 +3100,8 @@ Every CDP message is JSON with an `id`. The reply carries the same `id`, which i
     const id = ++n;
 ```
 
+This is all in `scripts/ui-driver.js`; the steps themselves are in `ui.e2e.js`. `launch()` returns an `app` object with everything a step needs, down to `app.menu(target, item)`, which right-clicks something and picks from the menu, and `app.fill(fields)`, which fills in the edit dialog.
+
 The test then uses three kinds of call:
 
 * `Runtime.evaluate` runs JavaScript in the page and returns the result (`app.eval`).
@@ -3089,6 +3138,8 @@ The connection to DevTools uses the `WebSocket` class that Node has built in sin
 ```
 
 If the app crashes, `ws.onclose` rejects every request still waiting, so the test fails at once with a clear message instead of hanging. `cleanup()` kills the app, **waits for it to exit**, and only then deletes the throwaway profile. Electron still writes to it while shutting down, so deleting first would leave files behind.
+
+Another test, also with an app of its own, is about SSH. It starts a small SSH server with `ssh2`, the library the app connects with, and signs in to it: a new host key is saved, the "Run on start" command and the keys you press arrive, a refused password stays on screen, and a server that comes back with another key is refused until you trust it.
 
 One more test is about updates, from finding one to running it. Through `app.main` it replaces `net.fetch` with a stand-in for GitHub and makes the app believe it runs from an AppImage in a temporary folder. It checks that a copy run from source is only pointed to the releases page, that the same version is not offered, that a damaged download changes nothing, that a good one replaces the file, and that **Restart now** ends the app and starts the new file (here a small script that leaves a mark).
 
@@ -3194,7 +3245,7 @@ keywords = ["/home/", "/users/"]
 
 The rules were tested by committing throwaway fakes (a random AWS-style key, a random GitHub-style token, a freshly generated private key, an email address and a `/home/<name>/` path) to a scratch copy: each was reported and the push was blocked, while the allowed addresses and paths passed. For a genuine false positive, `git push --no-verify` skips the hook, and the pattern belongs in an allowlist.
 
-Covered: multi-word search, that an empty password removes the saved one while a missing one keeps it, that Duplicate's `copyPasswordFrom` copies the encrypted password unless a new one is given, that a saved password is neither copied to nor kept for another host, port, type or username, bulk update by username, by folder (including subfolders but not `Production` when asking for `Prod`), respecting unticked ids, backup and round-trip of the file, and (in `guacd.test.js`) that a token with a non-ASCII password decrypts correctly with guacamole-lite's own code, that `rdpFingerprint` returns the right fingerprint from a fake RDP server using a throwaway certificate made with `openssl`, and that it refuses a server offering only legacy RDP security, and that it fails quickly when the server hangs up or is not an RDP server at all, and that the bridge drops the page's requests for files while passing everything else on. For gateways it checks that `tlsFingerprint` reads the certificate of a throwaway TLS server, that `remoteSettings` pins both certificates and names the gateway with its own account, and (in `store.test.js`) that the gateway's fields are kept only on RDP and only while a gateway is named, that a fingerprint is kept in one form and anything that is not SHA-256 is refused, that changing the gateway or the server's fingerprint ends an agreement to share, and that a saved gateway password is dropped when the gateway, its port or the username there changes without a new one, in an edit and in a Duplicate alike. No test talks to a real gateway.
+Covered: multi-word search, that an empty password removes the saved one while a missing one keeps it, that Duplicate's `copyPasswordFrom` copies the encrypted password unless a new one is given, that a saved password is neither copied to nor kept for another host, port, type or username, bulk update by username, by folder (including subfolders but not `Production` when asking for `Prod`), respecting unticked ids, backup and round-trip of the file, and (in `guacd.test.js`) that a token with a non-ASCII password decrypts correctly with guacamole-lite's own code, (in `certificate.test.js`) that `rdpFingerprint` returns the right fingerprint from a fake RDP server using a throwaway certificate made with `openssl`, and that it refuses a server offering only legacy RDP security, and that it fails quickly when the server hangs up or is not an RDP server at all, and (in `guacd.test.js` again) that the bridge drops the page's requests for files while passing everything else on. For gateways the same two files check that `tlsFingerprint` reads the certificate of a throwaway TLS server, that `remoteSettings` pins both certificates and names the gateway with its own account, and (in `store.test.js`) that the gateway's fields are kept only on RDP and only while a gateway is named, that a fingerprint is kept in one form and anything that is not SHA-256 is refused, that changing the gateway or the server's fingerprint ends an agreement to share, and that a saved gateway password is dropped when the gateway, its port or the username there changes without a new one, in an edit and in a Duplicate alike. No test talks to a real gateway.
 
 `share.test.js` builds a pretend home folder in a temporary directory and checks the folder rules against it: an ordinary folder passes and comes back as its real path with its device and inode numbers, the same through a link; the home folder (either of two), anything above it, hidden folders, `~/snap`, system folders, the app's own folder, a file, a missing folder and a path with a comma are refused, and so is a link leading to any of them. A folder holding `.ssh` is refused as a copy of a home folder, and, where the test may mount (as root, or through `sudo` in CI), the home folder mounted in a second place is refused under that name too. It checks the words of the question (`question`: the port, the first-time notice with the certificate, what a writable share could change, odd characters written out, and for several folders each one's line, name and mode) and that `approvalOf` changes when a folder, a mode, the list (one added, two swapped), the host, the port, the account, the certificate or the key does, and gives nothing without a key. For lists it checks `pinAll` (every folder held to the rules, none twice even through a link, none inside another, eight at most) and `driveNames`. `store.test.js` checks that `upsert` keeps only well-formed shares, only on RDP, that a file from when a connection shared one folder loads as a list of one, that an agreement ends with any change to what was agreed and does not return when the change is undone, that none can be saved in, and that a bulk edit of the account ends it too.
 
@@ -3332,7 +3383,7 @@ Everything below appears somewhere in this codebase.
 | `!!x` | convert to boolean | `hasPassword: !!password` |
 | `{ [key]: v }` | computed property name | `{ [by]: value }` |
 | `async` / `await` | write Promise-based code top to bottom | `const res = await window.bp.open(...)` |
-| `new Promise((resolve, reject) => …)` | turn callback code into a Promise | `docker()` in `guacd.js` |
+| `new Promise((resolve, reject) => …)` | turn callback code into a Promise | `docker()` in `docker.js` |
 | `x.then(fn)` | run `fn` when Promise `x` resolves | `app.whenReady().then(() => …)` |
 | `try { } catch (e) { }` | handle errors | `store.load` |
 | `/regex/` | regular expression | `q.split(/\s+/)` |

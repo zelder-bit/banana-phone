@@ -1,11 +1,13 @@
 // Updates: the version at the foot of the sidebar, the Update button in the top bar, and their dialog.
 // Main does the work (updater.js); the page asks, and shows the state main answers with.
 
+import { $, el, errText } from './ui.js';
+
 const AUTO = 'bp-update-auto'; // '0' when you do not want banana-phone to look by itself
 const DAY = 24 * 60 * 60 * 1000;
 const auto = () => { try { return localStorage.getItem(AUTO) !== '0'; } catch { return true; } };
 
-export function updates({ $, el, errText, openSessions }) {
+export function updates({ openSessions }) {
   const bp = window.bp;
   let state = null; // main's updateView
   let checking = false;

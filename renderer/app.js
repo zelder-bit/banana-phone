@@ -1,19 +1,12 @@
-import { Terminal } from '../node_modules/@xterm/xterm/lib/xterm.mjs';
-import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
-import { clean } from './clipboard.js';
-import { FRUITS, ICONS, inFolder, parentOf, matches, account, gatewayWho } from './shared.mjs';
+import { $, el, icon, toast, errText, menu, ask, dropZone } from './ui.js';
+import { FRUITS, ICONS, inFolder, parentOf, matches } from './shared.mjs';
+import { termTheme, terminals } from './terminal.js';
 import { isDesk, remoteDesktops } from './remote.js';
+import { editDialog } from './edit.js';
+import { bulkDialog } from './bulk.js';
 import { updates } from './update.js';
 import { leaves, preset, kindOf, append, insert, map } from './layout.mjs';
 
-const $ = (s) => document.querySelector(s);
-const el = (tag, props = {}, ...kids) => {
-  const n = Object.assign(document.createElement(tag), props);
-  n.append(...kids.filter((k) => k != null));
-  return n;
-};
-const ICON = { ssh: 'banana', rdp: 'orange-slice', vnc: 'grapes', local: 'kiwi' };
-const icon = (p) => el('img', { src: `svg/${ICON[p] || 'lemon'}.svg`, alt: '' });
 const MAX_PANES = 8;
 
 let view = { folders: [], folderIcons: {}, connections: [] };
@@ -36,14 +29,6 @@ function rain(fall, n = 10) {
 }
 rain($('.top .fall'));
 
-function toast(msg, ms = 2600) {
-  const t = $('#toast');
-  t.textContent = msg;
-  t.hidden = false;
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.hidden = true), ms);
-}
-
 // ---------------------------------------------------------------- theme
 
 const themeKey = 'bp-theme';
@@ -58,20 +43,6 @@ $('#theme').onclick = () => {
 };
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', retheme);
 
-function termTheme() {
-  const v = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
-  return {
-    background: v('--term-bg'), foreground: v('--ink'), cursor: v('--orange'), cursorAccent: v('--term-bg'),
-    selectionBackground: v('--peel') + '66',
-    // ANSI colours from the fruit palette, so prompts stay readable on both themes.
-    black: v('--muted'), brightBlack: v('--muted'),
-    red: v('--berry'), brightRed: v('--berry'),
-    green: v('--leaf'), brightGreen: v('--leaf'),
-    yellow: v('--orange-deep'), brightYellow: v('--orange'),
-    blue: '#3D7FC4', brightBlue: '#4A90D9', magenta: '#B4518F', brightMagenta: '#C963A3', cyan: '#2E9C9C', brightCyan: '#36B0B0',
-    white: v('--ink'), brightWhite: v('--ink'),
-  };
-}
 function retheme() {
   for (const t of tabs) for (const p of t.panes) if (p.term) p.term.options.theme = termTheme();
 }
@@ -124,6 +95,7 @@ async function refresh(v) {
 
 const openFolders = new Set(JSON.parse((() => { try { return localStorage.getItem('bp-open') || '[]'; } catch { return '[]'; } })()));
 const saveOpen = () => { try { localStorage.setItem('bp-open', JSON.stringify([...openFolders])); } catch {} };
+const openInTree = (f) => { openFolders.add(f); saveOpen(); };
 
 // Saved order = array order, so these do not sort.
 const connsIn = (f) => view.connections.filter((c) => (c.folder || '') === f);
@@ -164,28 +136,6 @@ function connRow(c) {
   return row;
 }
 
-// Drag and drop, once. `types` are the drag kinds this node accepts; `where(e, kind)` says what a drop
-// here would do: nothing (falsy: not handled here, the event bubbles on), or { cls, drop(id) }.
-function dropZone(node, types, where) {
-  const hit = (e) => { const k = types.find((t) => e.dataTransfer.types.includes(t)); const w = k && where(e, k); return w && { k, ...w }; };
-  const clear = () => node.classList.remove('drop', 'drop-before');
-  node.ondragover = (e) => {
-    const h = hit(e);
-    if (!h) return;
-    e.preventDefault(); e.stopPropagation();
-    clear();
-    if (h.cls) node.classList.add(h.cls);
-  };
-  node.ondragleave = clear;
-  node.ondrop = (e) => {
-    clear();
-    const h = hit(e);
-    if (!h) return;
-    e.stopPropagation(); // an outer zone (the tree: "top level") must not also act
-    h.drop(e.dataTransfer.getData(h.k));
-  };
-}
-
 // Move a connection (kind 'conn', id) or folder (kind 'folder', id = path) into folder `to` ('' = top level),
 // in front of `before` (a connection id or folder path). `kind` may also be a drag type: 'bp/conn'.
 async function moveTo(kind, id, to, before) {
@@ -208,25 +158,7 @@ function moveRows(kind, id, to, sibs) {
   return rows.length ? ['-', ...rows] : [];
 }
 
-// Cancel buttons are type=button so Enter submits the form's real action instead.
-document.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = () => b.closest('dialog').close('cancel')));
-
-// Any failed call to main (keyring, disk) shows up instead of failing silently.
-const errText = (e) => String(e?.message || e).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
-addEventListener('unhandledrejection', (e) => toast(errText(e.reason)));
-
 // ---------------------------------------------------------------- context menus
-
-function menu(e, items) {
-  e.preventDefault();
-  const m = $('#menu');
-  m.replaceChildren(...items.map((it) => it === '-' ? el('hr') : el('button', { textContent: it[0], className: it[2] || '', onclick: () => { m.hidden = true; it[1](); } })));
-  m.hidden = false;
-  m.style.left = Math.min(e.clientX, innerWidth - m.offsetWidth - 8) + 'px';
-  m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 8) + 'px';
-}
-addEventListener('click', () => ($('#menu').hidden = true));
-addEventListener('blur', () => ($('#menu').hidden = true));
 
 function connMenu(e, c) {
   // An open remote desktop of this connection (this tab's first), as runOn picks a terminal.
@@ -269,20 +201,9 @@ function pickIcon(f) {
   d.showModal();
 }
 
-async function ask(title, value = '') {
-  const d = $('#prompt-dlg');
-  $('#prompt-title').textContent = title;
-  $('#prompt-in').value = value;
-  d.showModal();
-  return new Promise((res) => {
-    d.querySelector('form').onsubmit = () => res($('#prompt-in').value.trim()); // OK or Enter
-    d.onclose = () => { if (!d.open) res(null); }; // Esc/Cancel; a late close arriving after a reopen is ignored
-  });
-}
-
 async function newFolder(prefix = '') {
   const name = await ask('New folder', prefix);
-  if (name) { openFolders.add(name); saveOpen(); refresh(await window.bp.addFolder(name.replace(/^\/+|\/+$/g, ''))); }
+  if (name) { openInTree(name); refresh(await window.bp.addFolder(name.replace(/^\/+|\/+$/g, ''))); }
 }
 $('#new-folder').onclick = () => newFolder();
 
@@ -292,178 +213,13 @@ function openFolder(f) {
   ids.slice(0, MAX_PANES).forEach((id, i) => connect(id, i > 0));
 }
 
-// ---------------------------------------------------------------- edit dialog
+// ---------------------------------------------------------------- dialogs (edit.js, bulk.js)
 
-const form = $('#edit-form');
-const DEFAULT_PORT = { ssh: 22, rdp: 3389, vnc: 5900 };
-
-function editConn(c = { protocol: 'ssh' }) {
-  const d = $('#edit-dlg');
-  form.reset();
-  $('#edit-title').textContent = c.id ? 'Edit connection' : 'New connection';
-  for (const k of ['name', 'protocol', 'folder', 'host', 'port', 'username', 'domain', 'keyPath', 'gatewayHost', 'gatewayPort', 'gatewayUsername', 'gatewayDomain', 'serverFingerprint']) form.elements[k].value = c[k] ?? '';
-  // Main keeps a saved gateway password only for the gateway and account it was saved for: say so while typing.
-  const gwHint = () => {
-    const f = form.elements;
-    const same = gatewayWho(c) === gatewayWho({ gatewayHost: f.gatewayHost.value.trim(), gatewayPort: f.gatewayPort.value, gatewayUsername: f.gatewayUsername.value.trim() });
-    f.gatewayPassword.placeholder = !c.hasGatewayPassword ? '' : same ? '•••••• (unchanged)' : 'Enter it again: the gateway changed';
-  };
-  gwHint();
-  $('#edit-dlg .gateway-box').oninput = gwHint; // typing in any of its fields bubbles up to the box
-  // The gateway's fields take room only for a connection that has one.
-  form.elements.viaGateway.checked = !!c.gatewayHost;
-  $('#edit-dlg .gateway-box').hidden = !c.gatewayHost;
-  form.elements.viaGateway.onchange = (e) => { $('#edit-dlg .gateway-box').hidden = !e.target.checked; };
-  form.elements.tags.value = (c.tags || []).join(', ');
-  // Main keeps (or copies) a saved password only for the server and account it was saved for: say so while typing.
-  const pwHint = () => {
-    const f = form.elements;
-    const same = account(c) === account({ protocol: f.protocol.value, host: f.host.value.trim(), port: Number(f.port.value), username: f.username.value.trim() });
-    f.password.placeholder = !c.hasPassword ? '' : !same ? 'Enter it again: the server or account changed' : c.copyPasswordFrom ? '•••••• (copied)' : '•••••• (unchanged)';
-  };
-  pwHint();
-  form.oninput = pwHint;
-  $('#clear-pw').hidden = !c.hasPassword;
-  form.elements.password.disabled = false;
-  form.elements.clearPassword.onchange = (e) => { form.elements.password.disabled = e.target.checked; };
-  d.dataset.proto = c.protocol || 'ssh';
-  form.elements.adminSession.checked = !!c.adminSession;
-  form.elements.clipboard.value = c.clipboard || 'both';
-  // One row for each shared folder, and always at least one: an empty row shares nothing.
-  const rows = $('#share-rows');
-  const shareRow = (s = {}) => {
-    // The path cannot be typed: main saves a share only for a folder chosen with Choose…, or one already saved.
-    const input = el('input', { name: 'sharePath', type: 'text', readOnly: true, placeholder: 'None: nothing is shared', ariaLabel: 'Folder on this computer', value: s.path || '' });
-    // Main shows the folder dialog and answers with the folder's real path, or rejects (toasted) if it may not be shared.
-    const pick = el('button', { className: 'btn small share-pick', type: 'button', textContent: 'Choose…', onclick: async () => { const p = await window.bp.pickFolder(input.value); if (p) input.value = p; } });
-    // Taking the last row out leaves an empty one, read-only again: nothing is shared.
-    const drop = el('button', { className: 'btn small share-drop', type: 'button', textContent: '✕', title: 'Stop sharing this folder', ariaLabel: 'Stop sharing this folder', onclick: () => { row.remove(); if (!rows.children.length) shareRow(); } });
-    const row = el('div', { className: 'row share-row' }, input, pick,
-      el('label', { className: 'check', title: 'Let the remote computer change and delete files in this folder' }, el('input', { name: 'shareWritable', type: 'checkbox', checked: s.writable === true }), 'Can change files'),
-      drop);
-    rows.append(row);
-  };
-  rows.replaceChildren();
-  for (const s of c.shares?.length ? c.shares : [{}]) shareRow(s);
-  $('#share-add').onclick = () => shareRow();
-  form.elements.port.placeholder = DEFAULT_PORT[d.dataset.proto] || '';
-  form.elements.protocol.onchange = () => { d.dataset.proto = form.elements.protocol.value; form.elements.port.placeholder = DEFAULT_PORT[d.dataset.proto] || ''; };
-  const cmds = editCmds(c.commands);
-  d.showModal();
-  // Save on submit (Save, Save and connect, or Enter; Cancel is not a submit button). Not on close: Chromium can
-  // deliver the close event late, after the dialog has already been reopened with other values.
-  form.onsubmit = async (e) => {
-    const andConnect = e.submitter?.value === 'connect'; // Enter presses Save, the first submit button
-    const f = form.elements;
-    const conn = {
-      id: c.id, name: f.name.value.trim(), protocol: f.protocol.value, folder: f.folder.value.trim().replace(/^\/+|\/+$/g, ''),
-      host: f.host.value.trim(), port: f.port.value ? Number(f.port.value) : undefined, username: f.username.value.trim(),
-      domain: f.domain.value.trim(), keyPath: f.keyPath.value.trim(),
-      tags: f.tags.value.split(',').map((t) => t.trim()).filter(Boolean),
-      copyPasswordFrom: c.copyPasswordFrom, // main copies the encrypted password unless a new one is given or the server or account differs
-    };
-    if (f.clearPassword.checked) conn.password = ''; // '' = remove the saved one
-    else if (f.password.value) conn.password = f.password.value; // empty = keep existing (main drops it if the server or account changed)
-    if (!conn.id) delete conn.id;
-    if (conn.folder) { openFolders.add(conn.folder); saveOpen(); }
-    conn.adminSession = conn.protocol === 'rdp' && f.adminSession.checked;
-    conn.clipboard = f.clipboard.value; // kept for every type, so a limit survives a change to SSH and back
-    if (conn.protocol === 'rdp') { // main drops all of it when the gateway host is empty
-      Object.assign(conn, { gatewayHost: f.viaGateway.checked ? f.gatewayHost.value.trim() : '', gatewayPort: f.gatewayPort.value ? Number(f.gatewayPort.value) : undefined, gatewayUsername: f.gatewayUsername.value.trim(), gatewayDomain: f.gatewayDomain.value.trim(), serverFingerprint: f.viaGateway.checked ? f.serverFingerprint.value.trim() : '' });
-      if (f.gatewayPassword.value) conn.gatewayPassword = f.gatewayPassword.value; // empty = keep existing
-    }
-    // Rows left empty are not folders. No folder at all (or not RDP) = not shared.
-    conn.shares = conn.protocol !== 'rdp' ? [] : [...rows.children]
-      .map((r) => ({ path: r.querySelector('[name=sharePath]').value, writable: r.querySelector('[name=shareWritable]').checked })).filter((s) => s.path);
-    if (conn.protocol === 'ssh' || conn.protocol === 'local') {
-      conn.commands = cmds.map((x) => ({ ...x, name: x.name.trim() || x.cmd.trim() })); // the store drops empty ones
-      const empty = cmds.filter((x) => x.name.trim() && !x.cmd.trim()).length;
-      if (empty) toast(`Not saved: ${empty} command${empty > 1 ? 's' : ''} with a name but nothing to run`);
-    }
-    const v = await window.bp.save(conn); // a refused save rejects (toasted), and nothing is connected
-    refresh(v);
-    if (andConnect) connect(v.result); // the saved connection's id, which main makes up for a new one
-  };
-}
-// The "Saved commands" block of the edit dialog works on a copy of the list; Save stores the copy.
-// The dropdown picks which command the three fields below it edit; its last entry starts a new one.
-function editCmds(saved = []) {
-  const cmds = saved.map((x) => ({ ...x }));
-  const pick = $('#cmd-pick'), name = $('#cmd-name'), text = $('#cmd-text'), start = $('#cmd-start');
-  let i = 0;
-  const options = () => pick.replaceChildren(...cmds.map((x, j) => el('option', { value: j, textContent: x.name || x.cmd || '(empty)' })), el('option', { value: cmds.length, textContent: '＋ New command' }));
-  const load = () => {
-    options();
-    pick.value = i;
-    const x = cmds[i] || {};
-    name.value = x.name || ''; text.value = x.cmd || ''; start.checked = !!x.onStart;
-    $('#cmd-del').disabled = i >= cmds.length;
-  };
-  name.oninput = text.oninput = start.onchange = () => {
-    cmds[i] = { name: name.value, cmd: text.value, onStart: start.checked }; // typing into "New command" creates it
-    options();
-    pick.value = i;
-    $('#cmd-del').disabled = false;
-  };
-  pick.onchange = () => { i = Number(pick.value); load(); };
-  $('#cmd-del').onclick = () => { cmds.splice(i, 1); i = Math.min(i, cmds.length); load(); };
-  load();
-  return cmds;
-}
-
+const { editConn } = editDialog({ refresh, connect, openInTree });
+const { openBulk } = bulkDialog({ refresh, view: () => view });
 $('#new-conn').onclick = () => editConn({ protocol: 'ssh', folder: selectedFolder() });
 const selectedFolder = () => view.connections.find((c) => c.id === selected)?.folder || '';
-
-// ---------------------------------------------------------------- bulk edit
-
-const bform = $('#bulk-form');
-let bulkFilter = null;
-
-function openBulk(by = 'username', value = '') {
-  bform.reset();
-  bform.elements.by.value = by;
-  bform.elements.value.value = value;
-  $('#bulk-err').hidden = true;
-  bulkOptions();
-  bulkPreview();
-  $('#bulk-dlg').showModal();
-}
 $('#bulk').onclick = () => openBulk('username', view.connections.find((c) => c.id === selected)?.username || '');
-
-function bulkOptions() {
-  const vals = bform.elements.by.value === 'folder' ? view.folders : [...new Set(view.connections.map((c) => c.username).filter(Boolean))].sort();
-  $('#bulk-values').replaceChildren(...vals.map((v) => el('option', { value: v })));
-}
-bform.elements.by.onchange = () => { bform.elements.value.value = ''; bulkOptions(); bulkPreview(); };
-bform.elements.value.oninput = () => bulkPreview();
-
-async function bulkPreview() {
-  const by = bform.elements.by.value;
-  const value = bform.elements.value.value.trim();
-  bulkFilter = value || by === 'username' ? { [by]: value } : null; // empty folder would mean "everything"
-  const rows = bulkFilter ? await window.bp.bulkPreview(bulkFilter) : [];
-  $('#bulk-matches').replaceChildren(...rows.map((r) => el('label', {},
-    el('input', { type: 'checkbox', checked: true, value: r.id }),
-    el('span', { textContent: r.name }), el('span', { className: 'meta', textContent: `${r.username || '—'} · ${r.folder || 'no folder'}` }))));
-}
-
-$('#bulk-apply').onclick = async (e) => {
-  e.preventDefault();
-  const f = bform.elements;
-  const err = (m) => { $('#bulk-err').textContent = m; $('#bulk-err').hidden = false; };
-  const ids = [...document.querySelectorAll('#bulk-matches input:checked')].map((i) => i.value);
-  if (!bulkFilter || !ids.length) return err('Nothing selected.');
-  if (f.clearPassword.checked && (f.password.value || f.password2.value)) return err('Either set a new password or remove it, not both.');
-  if (f.password.value !== f.password2.value) return err('Passwords do not match.');
-  const patch = { username: f.username.value.trim() || undefined, password: f.password.value || undefined, domain: f.domain.value.trim() || undefined, clearPassword: f.clearPassword.checked };
-  if (!patch.username && !patch.password && !patch.clearPassword && patch.domain === undefined) return err('Fill in at least one new value.');
-  const what = patch.clearPassword ? 'Remove the saved password of' : 'Update';
-  if (!confirm(`${what} ${ids.length} connection${ids.length > 1 ? 's' : ''}? A backup of the old file is kept.`)) return;
-  const res = await window.bp.bulkApply({ ...bulkFilter, ids }, patch);
-  $('#bulk-dlg').close();
-  refresh(res);
-  toast(`Updated ${res.result} connection${res.result === 1 ? '' : 's'} 🍌`);
-};
 
 // ---------------------------------------------------------------- quick search
 
@@ -942,59 +698,17 @@ function runOn(connId, cmd) {
   showPane(p);
 }
 
-// ---------------------------------------------------------------- terminals
+// ---------------------------------------------------------------- terminals (terminal.js)
 
-const terms = new Map(); // session id -> pane
-
-async function openTerm(p, c, run) {
-  const term = new Terminal({ fontFamily: 'ui-monospace, "DejaVu Sans Mono", monospace', fontSize: 14, cursorBlink: true, theme: termTheme() });
-  const fit = new FitAddon();
-  term.loadAddon(fit);
-  const box = el('div', { className: 'term' });
-  p.body.append(box);
-  term.open(box);
-  fit.fit();
-  p.term = term;
-  p.fit = fit;
-  const res = await window.bp.open(c.id, term.cols, term.rows, run); // main also types the "Run on start" commands
-  if (p.closed) { window.bp.close(res.id); term.dispose(); return; } // pane closed while connecting
-  p.sid = res.id;
-  terms.set(p.sid, p);
-  term.onData((d) => window.bp.write(p.sid, d));
-  // Ctrl+Shift+C / Ctrl+Shift+V, as in most Linux terminals (plain Ctrl+C must stay "interrupt").
-  term.attachCustomKeyEventHandler((e) => {
-    if (e.type !== 'keydown' || !e.ctrlKey || !e.shiftKey) return true;
-    const k = e.key.toLowerCase();
-    if (k === 'c' && term.hasSelection()) { window.bp.clipboardWrite(term.getSelection()); return false; }
-    if (k === 'v') { e.preventDefault(); window.bp.clipboardRead().then((t) => t && term.paste(clean(t))); return false; }
-    return true;
-  });
-  term.onResize(({ cols, rows }) => window.bp.resize(p.sid, cols, rows));
-  const ro = new ResizeObserver(() => { if (box.offsetWidth) fit.fit(); });
-  ro.observe(box);
-  p.dispose = () => { ro.disconnect(); window.bp.close(p.sid); terms.delete(p.sid); term.dispose(); };
-  term.focus();
-}
-
-window.bp.onData((id, d) => terms.get(id)?.term.write(d));
-window.bp.onExit((id, clean) => {
-  const p = terms.get(id);
-  if (!p) return;
-  terms.delete(id);
-  p.ended = true; // saved commands skip it from now on
-  if (clean) return closePane(p); // you typed exit or logged out: the pane (and a tab left empty) goes too
-  unfull(p);
-  p.term.write('\r\n\x1b[2m[session ended — press any key to close]\x1b[0m');
-  p.term.onKey(() => closePane(p));
-});
+const { openTerm } = terminals({ closePane, unfull });
 
 // ---------------------------------------------------------------- remote desktops (remote.js)
 
-const { openRemote, deskRows, sendCtrlAltDel } = remoteDesktops({ el, status, toast, closePane, unfull, showPane, gotClient: (p) => p === fsPane && fsControls() });
+const { openRemote, deskRows, sendCtrlAltDel } = remoteDesktops({ status, closePane, unfull, showPane, gotClient: (p) => p === fsPane && fsControls() });
 
 // ---------------------------------------------------------------- updates (update.js)
 
-updates({ $, el, errText, openSessions: () => allPanes().length });
+updates({ openSessions: () => allPanes().length });
 
 // ---------------------------------------------------------------- shortcuts
 

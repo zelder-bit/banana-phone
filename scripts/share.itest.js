@@ -13,6 +13,8 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const guacd = require('../guacd');
+const sharebox = require('../sharebox');
+const { rdpFingerprint } = require('../certificate');
 const { pin, pinAll } = require('../share');
 
 const USER = process.env.BP_RDP_USER;
@@ -47,7 +49,7 @@ const accepted = (url) => new Promise((resolve) => {
 
 // One RDP session through the app's own code, with `share` as its drive. `inside(url)` runs while the drive is up.
 async function session(host, share, inside) {
-  const cert = await guacd.rdpFingerprint(host, 3389);
+  const cert = await rdpFingerprint(host, 3389);
   const url = await guacd.openRemote({ id: share.id, protocol: 'rdp', host, username: USER }, PASSWORD, cert, share);
   // What the page does: a websocket to the bridge, answering guacd's sync messages so it keeps sending.
   const ws = new WebSocket(`${url}&width=1024&height=768&dpi=96`, 'guacamole');
@@ -68,7 +70,7 @@ async function session(host, share, inside) {
     assert.strictEqual(failed, null, 'the session stayed up');
   } catch (e) {
     // A failure here is rarely explained by the assertion alone: add what guacd logged.
-    e.message += `\n--- guacd, in ${guacd.shareName(share)}:\n${docker('logs', '--tail', '40', guacd.shareName(share)).out}`
+    e.message += `\n--- guacd, in ${sharebox.shareName(share)}:\n${docker('logs', '--tail', '40', sharebox.shareName(share)).out}`
       + `\n--- the RDP session's drives:\n${remote(`ls -la ~/thinclient_drives ${path.dirname(DRIVE)}; grep -i fuse /proc/mounts`).out}`;
     throw e;
   } finally {
@@ -115,7 +117,7 @@ test('a shared folder, end to end', { skip: !USER && 'set BP_RDP_USER and BP_RDP
       assert.ok(!viaLink.ok || viaLink.out !== fs.readFileSync('/etc/hostname', 'utf8').trim(), "a link to /etc/hostname shows the container's, never this computer's");
 
       // The container itself: only that folder, read-only, as us, with no way in from this machine's network.
-      const name = guacd.shareName(share);
+      const name = sharebox.shareName(share);
       const facts = JSON.parse(docker('inspect', '-f', '{{json .}}', name).out);
       assert.deepStrictEqual(facts.Mounts.map((m) => [m.Source, m.Destination, m.RW]), [[folder, '/drive', false]]);
       assert.strictEqual(facts.Config.User, `${process.getuid()}:${process.getgid()}`);
@@ -125,8 +127,8 @@ test('a shared folder, end to end', { skip: !USER && 'set BP_RDP_USER and BP_RDP
       assert.deepStrictEqual(Object.values(facts.NetworkSettings.Ports || {}).filter((bound) => bound && bound.length), []);
       assert.strictEqual(facts.HostConfig.PortBindings && Object.keys(facts.HostConfig.PortBindings).length || 0, 0);
       // On this launch's own network, away from other containers, and with a limit on memory.
-      assert.deepStrictEqual(Object.keys(facts.NetworkSettings.Networks), [guacd.shareNet()]);
-      assert.strictEqual(docker('network', 'inspect', '-f', '{{index .Options "com.docker.network.bridge.enable_icc"}}', guacd.shareNet()).out, 'false');
+      assert.deepStrictEqual(Object.keys(facts.NetworkSettings.Networks), [sharebox.shareNet()]);
+      assert.strictEqual(docker('network', 'inspect', '-f', '{{index .Options "com.docker.network.bridge.enable_icc"}}', sharebox.shareNet()).out, 'false');
       assert.ok(facts.HostConfig.Memory > 0 && facts.HostConfig.MemorySwap === facts.HostConfig.Memory);
       const ip = Object.values(facts.NetworkSettings.Networks)[0].IPAddress;
       const reached = await new Promise((resolve) => {
@@ -137,7 +139,7 @@ test('a shared folder, end to end', { skip: !USER && 'set BP_RDP_USER and BP_RDP
       });
       assert.ok(!reached, "guacd does not answer on the container's address");
       // The socket that does lead to it is ours alone.
-      const sock = await guacd.ensureShare(share);
+      const sock = await sharebox.ensureShare(share);
       assert.ok(!remote(`ls ${path.dirname(sock)}`).ok, 'another account cannot reach the socket');
       // The page keeps the URL it was given. It opened this session and is good for nothing more.
       assert.ok(!(await accepted(url)), 'a token cannot be used twice');
@@ -151,8 +153,8 @@ test('a shared folder, end to end', { skip: !USER && 'set BP_RDP_USER and BP_RDP
     fs.renameSync(folder, aside);
     fs.symlinkSync(base, folder); // the path now leads to the folder holding not-shared.txt
     try {
-      await assert.rejects(guacd.ensureShare(share), /changed while it was being shared/);
-      assert.ok(!docker('inspect', guacd.shareName(share)).ok, 'the container that mounted the wrong folder is gone');
+      await assert.rejects(sharebox.ensureShare(share), /changed while it was being shared/);
+      assert.ok(!docker('inspect', sharebox.shareName(share)).ok, 'the container that mounted the wrong folder is gone');
     } finally {
       fs.unlinkSync(folder);
       fs.renameSync(aside, folder);
@@ -169,9 +171,9 @@ test('a shared folder, end to end', { skip: !USER && 'set BP_RDP_USER and BP_RDP
     try {
       fs.writeFileSync(path.join(stick, 'on-the-stick.txt'), 'kept');
       const share = { id: 'conn-drive', folders: [{ ...pin(outer, { home: os.homedir() }), writable: false }] };
-      await guacd.ensureShare(share);
+      await sharebox.ensureShare(share);
       // Asked of the container itself, as guacd's user: the limit is the kernel's, whatever guacd is told to do.
-      const inside = (cmd) => docker('exec', guacd.shareName(share), 'sh', '-c', cmd);
+      const inside = (cmd) => docker('exec', sharebox.shareName(share), 'sh', '-c', cmd);
       assert.strictEqual(inside('cat /drive/stick/on-the-stick.txt').out, 'kept');
       for (const cmd of ['echo x > /drive/stick/planted', 'echo x >> /drive/stick/on-the-stick.txt', 'rm /drive/stick/on-the-stick.txt', 'echo x > /drive/planted']) {
         assert.ok(!inside(cmd).ok, `refused: ${cmd}`);
@@ -191,8 +193,8 @@ test('a shared folder, end to end', { skip: !USER && 'set BP_RDP_USER and BP_RDP
     const [ro, rw] = ['one', 'two'].map((d) => path.join(base, d, 'Documents'));
     for (const d of [ro, rw]) { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'here.txt'), d); }
     const share = { id: 'conn-many', folders: pinAll([{ path: ro }, { path: rw, writable: true }], { home: os.homedir() }) };
-    await guacd.ensureShare(share);
-    const name = guacd.shareName(share);
+    await sharebox.ensureShare(share);
+    const name = sharebox.shareName(share);
     const inside = (cmd) => docker('exec', name, 'sh', '-c', cmd);
     assert.strictEqual(inside('ls /drive').out, 'Documents\nDocuments (2)');
     assert.strictEqual(inside('cat /drive/Documents/here.txt "/drive/Documents (2)/here.txt"').out, ro + rw);
@@ -210,8 +212,8 @@ test('a shared folder, end to end', { skip: !USER && 'set BP_RDP_USER and BP_RDP
     fs.renameSync(rw, rw + '-aside');
     fs.symlinkSync(base, rw);
     try {
-      await assert.rejects(guacd.ensureShare(swapped), /changed while it was being shared/);
-      assert.ok(!docker('inspect', guacd.shareName(swapped)).ok, 'the container that mounted the wrong folder is gone');
+      await assert.rejects(sharebox.ensureShare(swapped), /changed while it was being shared/);
+      assert.ok(!docker('inspect', sharebox.shareName(swapped)).ok, 'the container that mounted the wrong folder is gone');
     } finally {
       fs.unlinkSync(rw);
       fs.renameSync(rw + '-aside', rw);
@@ -236,7 +238,7 @@ test('a shared folder, end to end', { skip: !USER && 'set BP_RDP_USER and BP_RDP
 
   await t.test('closing the last session stops its container, and the next session starts it again', async () => {
     const share = shareOf('conn-1', true); // the writable session above has just closed
-    const running = () => docker('inspect', '-f', '{{.State.Running}}', guacd.shareName(share)).out === 'true';
+    const running = () => docker('inspect', '-f', '{{.State.Running}}', sharebox.shareName(share)).out === 'true';
     await until('the idle container to stop', () => !running(), 30000);
     await session(host, share, async () => {
       assert.ok(running());
@@ -249,6 +251,6 @@ test('a shared folder, end to end', { skip: !USER && 'set BP_RDP_USER and BP_RDP
     assert.notStrictEqual(names(), '');
     guacd.stopGuacd();
     assert.strictEqual(names(), '');
-    assert.strictEqual(docker('network', 'ls', '--filter', `name=${guacd.shareNet()}`, '--format', '{{.Name}}').out, '');
+    assert.strictEqual(docker('network', 'ls', '--filter', `name=${sharebox.shareNet()}`, '--format', '{{.Name}}').out, '');
   });
 });

@@ -1,138 +1,13 @@
-// End-to-end UI test: starts the real app with a throwaway profile and drives it through the
-// Chrome DevTools Protocol (CDP), with real mouse and keyboard events. Run with `npm run test:ui`
-// (needs Electron and node-pty built, plus a display: CI wraps it in xvfb-run).
+// End-to-end UI test: starts the real app with a throwaway profile and drives it the way a person would, with
+// real mouse and keyboard events (ui-driver.js). Run with `npm run test:ui` (needs Electron and node-pty
+// built, plus a display: CI wraps it in xvfb-run).
 const test = require('node:test');
 const assert = require('node:assert');
-const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const electron = require('electron'); // in plain Node this is the path to the Electron binary
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// saved: what connections.json holds when the app starts (default: no file).
-async function launch(saved) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'bp-ui-'));
-  if (saved) fs.writeFileSync(path.join(profile, 'connections.json'), JSON.stringify(saved));
-  const args = ['--inspect=0', '.', '--remote-debugging-port=0', `--user-data-dir=${profile}`]; // --inspect: see `main` below
-  if (process.env.CI) args.push('--no-sandbox'); // CI runners cannot set up Chromium's sandbox
-  const proc = spawn(electron, args, { cwd: path.join(__dirname, '..'), stdio: ['ignore', 'ignore', 'pipe'] });
-  const exited = new Promise((r) => proc.once('exit', r));
-  let log = '';
-  proc.stderr.on('data', (d) => { log += d; });
-  // Runs an expression in the main process, through Node's inspector: for what no click in the page
-  // can reach, such as the system's folder dialog.
-  let inspector; // its address, set below once Node has printed it
-  const main = (expr) => new Promise((resolve, reject) => {
-    const ws = new WebSocket(inspector);
-    ws.onerror = () => reject(new Error('could not connect to the main process'));
-    ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: expr, includeCommandLineAPI: true } })); // which is what gives the expression `require`
-    ws.onmessage = (e) => {
-      const d = JSON.parse(e.data);
-      if (d.id !== 1) return;
-      ws.close();
-      d.error || d.result.exceptionDetails ? reject(new Error(`main process: ${JSON.stringify(d.error || d.result.exceptionDetails)}`)) : resolve();
-    };
-  });
-  const cleanup = async () => { proc.kill(); await exited; fs.rmSync(profile, { recursive: true, force: true }); };
-  try {
-    const app = await connect(proc, cleanup);
-    // Node prints "Debugger listening on ws://…" on stderr too, but nothing says it comes before the window is ready.
-    for (const end = Date.now() + 10000; !(inspector = /Debugger listening on (ws:\S+)/.exec(log)?.[1]); await sleep(50)) {
-      if (Date.now() > end) throw new Error(`the main process's inspector did not start within 10 s:\n${log}`);
-    }
-    return Object.assign(app, { profile, main, exited }); // profile: where this run's connections.json is; exited: settles when the app has ended
-  } catch (e) {
-    await cleanup(); // never leave the app (or its profile) behind when start-up fails
-    throw e;
-  }
-}
-
-async function connect(proc, cleanup) {
-  // Chromium prints "DevTools listening on ws://127.0.0.1:<port>/..." once it is ready.
-  const port = await new Promise((resolve, reject) => {
-    let err = '';
-    proc.stderr.on('data', (d) => {
-      err += d;
-      const m = /DevTools listening on ws:\/\/[^:]+:(\d+)\//.exec(err);
-      if (m) resolve(m[1]);
-    });
-    proc.on('exit', (code) => reject(new Error(`app exited (${code}) before DevTools was ready:\n${err}`)));
-    setTimeout(() => reject(new Error(`DevTools did not start within 30 s:\n${err}`)), 30000).unref();
-  });
-  let page;
-  for (let i = 0; i < 50 && !page; i++) {
-    page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === 'page');
-    if (!page) await sleep(100);
-  }
-  if (!page) throw new Error('the app opened no window');
-  // Node's built-in WebSocket (same API as in browsers).
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = () => reject(new Error('could not connect to DevTools')); });
-  // Each request carries an id; the reply with the same id settles that request's Promise.
-  const pending = new Map();
-  let n = 0;
-  ws.onmessage = (e) => {
-    const d = JSON.parse(e.data);
-    const p = pending.get(d.id);
-    if (!p) return; // events, not replies
-    pending.delete(d.id);
-    d.error ? p.reject(new Error(d.error.message)) : p.resolve(d.result);
-  };
-  ws.onclose = () => { for (const p of pending.values()) p.reject(new Error('the app closed the DevTools connection')); pending.clear(); };
-  const call = (method, params = {}) => new Promise((resolve, reject) => {
-    const id = ++n;
-    pending.set(id, { resolve, reject });
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-  await call('Emulation.setFocusEmulationEnabled', { enabled: true }); // behave as if the window has focus
-  await call('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] }); // slide, whatever this computer is set to
-  const app = {
-    async eval(expr) {
-      const r = await call('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
-      if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
-      return r.result.value;
-    },
-    async waitFor(expr, ms = 10000) {
-      for (const end = Date.now() + ms; Date.now() < end; await sleep(100)) if (await app.eval(expr)) return;
-      const seen = await app.eval(`(async () => JSON.stringify({ tabs: ${count('.tab')}, panes: ${count('.pane')}, visible: ${visiblePanes}, dialogs: ${count('dialog[open]')},
-        saved: (await window.bp.get()).connections.map((c) => c.name) }))()`);
-      throw new Error(`timed out waiting for: ${expr}\n  page state: ${seen}`);
-    },
-    async center(selector) {
-      const r = await app.eval(`(() => { const b = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
-      return { x: r[0], y: r[1] };
-    },
-    mouse: (type, { x, y }, extra = {}) => call('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...extra }),
-    async click(selector, modifiers = 0) {
-      const at = await app.center(selector);
-      await app.mouse('mousePressed', at, { modifiers });
-      await app.mouse('mouseReleased', at, { modifiers });
-    },
-    async drag(selector, dx, dy) {
-      const from = await app.center(selector);
-      await app.mouse('mousePressed', from);
-      for (let i = 1; i <= 5; i++) await app.mouse('mouseMoved', { x: from.x + (dx * i) / 5, y: from.y + (dy * i) / 5 });
-      await app.mouse('mouseReleased', { x: from.x + dx, y: from.y + dy });
-    },
-    async key(key, code = key, keyCode) {
-      const k = { key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
-      await call('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...k });
-      if (key === 'Enter') await call('Input.dispatchKeyEvent', { type: 'char', text: '\r', ...k });
-      await call('Input.dispatchKeyEvent', { type: 'keyUp', ...k });
-    },
-    type: (text) => call('Input.insertText', { text }),
-    async close() { ws.close(); await cleanup(); },
-  };
-  await app.waitFor('document.readyState === "complete" && !!window.bp && document.querySelector("#new-term").getBoundingClientRect().width > 0');
-  return app;
-}
-
-const SHIFT = 8; // CDP modifier bit
-const count = (sel) => `document.querySelectorAll(${JSON.stringify(sel)}).length`;
-const visiblePanes = 'document.querySelectorAll(".split:not([hidden]) .pane").length';
-const size = (i, dim) => `document.querySelectorAll(".split:not([hidden]) .pane")[${i}].getBoundingClientRect().${dim}`;
+const { Server, utils } = require('ssh2');
+const { launch, sleep, SHIFT, count, visiblePanes, size, connRow, activeTab } = require('./ui-driver');
 
 test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
   const app = await launch();
@@ -196,8 +71,7 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
   await t.test('nested splits: split a pane down, then right; inner gutter drag; Shift+open; Duplicate; closing collapses', async () => {
     // Panes by position in reading order; each as [x, y, width, height], rounded.
     const rects = async () => JSON.parse(await app.eval(`JSON.stringify([...document.querySelectorAll('.split:not([hidden]) .pane')].map((p) => { const r = p.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); }))`));
-    const paneMenu = (i, item) => app.eval(`(() => { document.querySelectorAll('.split:not([hidden]) .pane-head')[${i}].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === '${item}').click(); })()`);
+    const paneMenu = (i, item) => app.menu(`document.querySelectorAll('.split:not([hidden]) .pane-head')[${i}]`, item);
     const near = (a, b, what) => assert.ok(Math.abs(a - b) < 3, `${what}: ${a} vs ${b}`);
     const same = (r, r0, what) => assert.ok(r.every((v, i) => Math.abs(v - r0[i]) < 2), `${what}: ${r} vs ${r0}`); // a pixel of rounding is fine
     await app.click('[data-layout="grid"]');
@@ -236,8 +110,7 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     assert.strictEqual(await app.eval(count('.tab')), 1);
 
     // Duplicate keeps the arrangement and the dragged sizes.
-    await app.eval(`(() => { document.querySelector('.tab.active').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === 'Duplicate').click(); })()`);
+    await app.menu(activeTab, 'Duplicate');
     await app.waitFor(`${count('.tab')} === 2 && ${visiblePanes} === 7 && ${count('.xterm')} === 14`);
     (await rects()).forEach((r, i) => same(r, seven[i], `pane ${i} of the copy`));
     await app.click('.tab.active .x');
@@ -367,15 +240,13 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
   await t.test('folders: set an icon, drag a folder into another with its contents, only empty folders delete', async () => {
     const state = '(async () => { const v = await window.bp.get(); return JSON.stringify([v.folders, v.folderIcons, v.connections.map((c) => c.folder || "")]); })()';
     const row = (name) => `[...document.querySelectorAll('#tree summary')].find((n) => n.textContent.startsWith('${name}'))`;
-    const menu = (name, item) => `(() => { ${row(name)}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
-      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === '${item}').click(); })()`;
     await app.click('#new-folder');
     await app.waitFor('document.querySelector("#prompt-dlg").open && document.activeElement.id === "prompt-in"');
     await app.type('Box');
     await app.key('Enter', 'Enter', 13);
     await app.waitFor(`!!${row('Box')}`);
 
-    await app.eval(menu('Lab', 'Change icon…'));
+    await app.menu(row('Lab'), 'Change icon…');
     await app.waitFor('document.querySelector("#icon-dlg").open');
     assert.ok(await app.eval('document.querySelector(\'#icon-grid .pic[title="crate"]\').ariaPressed === "true"')); // no icon yet = the crate
     await app.click('#icon-grid .pic[title="kiwi"]');
@@ -392,7 +263,7 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     await app.waitFor(`(async () => (await ${state}) === ${JSON.stringify(moved)})()`);
     await app.waitFor(`${row('Lab')}.querySelector('img').src.endsWith('svg/kiwi.svg')`); // the icon came along
 
-    await app.eval(menu('Box', 'Delete folder'));
+    await app.menu(row('Box'), 'Delete folder');
     await app.waitFor('!document.querySelector("#toast").hidden && document.querySelector("#toast").textContent === "Only empty folders can be deleted"');
     assert.strictEqual(await app.eval(state), moved);
   });
@@ -402,7 +273,7 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     await app.waitFor('document.querySelector("#edit-dlg").open');
     await app.eval(`(() => { const f = document.querySelector('#edit-form').elements; f.name.value = 'lt'; f.protocol.value = 'local'; f.folder.value = 'Box/Lab'; })()`);
     await app.click('#edit-dlg .btn.primary');
-    const lt = `[...document.querySelectorAll('#tree .conn')].find((n) => n.textContent.startsWith('lt'))`;
+    const lt = connRow('lt');
     await app.waitFor(`!!${lt}`);
     const tabsBefore = await app.eval(count('.tab'));
     await app.eval(`${lt}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
@@ -430,7 +301,7 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
   });
 
   await t.test('a group collapses into the tab you are on, and slides back out', async () => {
-    const crate = `[...document.querySelectorAll('#tree .conn')].find((n) => n.textContent.startsWith('in-crate'))`;
+    const crate = connRow('in-crate');
     const chip = `document.querySelector('.tab-group[title="Crate"]')`;
     const crateTabs = `(() => { const all = [...document.querySelectorAll('#tabs > *')]; const i = all.indexOf(${chip}); let n = 0; for (const x of all.slice(i + 1)) { if (!x.classList.contains('tab')) break; n++; } return n; })()`;
     const tabs = await app.eval(count('.tab'));
@@ -463,20 +334,17 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     await app.waitFor(`!document.querySelector('#tabs').getAnimations({ subtree: true }).length`); // slid out and settled
 
     // The chip's menu: collapse the other groups that can (the No folder one has two tabs by now), expand them, close this one.
-    const chipMenu = (item) => app.eval(`(() => { ${chip}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      const items = [...document.querySelectorAll('#menu button')]; ${item ? `items.find((b) => b.textContent === '${item}').click();` : ''} return items.map((b) => b.textContent).join(); })()`);
-    assert.strictEqual(await chipMenu(), 'Collapse group,Collapse other groups,Close all 4 tabs in group');
-    await chipMenu('Collapse other groups');
+    assert.deepStrictEqual(await app.menu(chip), ['Collapse group', 'Collapse other groups', 'Close all 4 tabs in group']);
+    await app.menu(chip, 'Collapse other groups');
     await app.waitFor(`${crateTabs} === 4 && ${count('.tab-group[aria-expanded="false"]')} === 1`);
-    await chipMenu('Expand all groups');
+    await app.menu(chip, 'Expand all groups');
     await app.waitFor(`${count('.tab-group[aria-expanded="false"]')} === 0`);
-    await chipMenu('Close all 4 tabs in group');
+    await app.menu(chip, 'Close all 4 tabs in group');
     await app.waitFor(`!${chip} && ${count('.tab')} === ${tabs - 1}`);
   });
 
   await t.test('tab right-click: rename, duplicate, reconnect, close others', async () => {
-    const tabMenu = (item) => app.eval(`(() => { document.querySelector('.tab.active').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === '${item}').click(); })()`);
+    const tabMenu = (item) => app.menu(activeTab, item);
     const active = `document.querySelector('.tab.active .t').textContent`;
     await app.eval(`document.querySelector('#tabs > .tab:last-child').click()`); // the Mixed tab: two sessions (scrolled out of view, so no real click)
     await app.waitFor(`${active} === '2 sessions'`);
@@ -498,9 +366,8 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     await app.waitFor(`${count('.tab')} === 1 && ${count('.pane')} === 2 && ${count('.xterm')} === 2 && ${active} === 'mine'`);
 
     // Delete the saved connection of one session: Reconnect keeps that session running instead of closing it.
-    await app.eval(`(() => { window.confirm = () => true;
-      [...document.querySelectorAll('#tree .conn')].find((n) => n.textContent.startsWith('lt')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === 'Delete').click(); })()`);
+    await app.eval('window.confirm = () => true');
+    await app.menu(connRow('lt'), 'Delete');
     await app.waitFor(`![...document.querySelectorAll('#tree .conn')].some((n) => n.textContent.startsWith('lt'))`);
     await tabMenu('Reconnect');
     await app.waitFor(`${count('.tab')} === 1 && ${count('.pane')} === 2 && document.querySelector('#toast').textContent.startsWith('Kept 1 session')`);
@@ -524,27 +391,21 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     const saved = '(async () => JSON.stringify((await window.bp.get()).connections.find((c) => c.name === "cmdbox")?.commands))()';
     await app.waitFor(`(async () => (await ${saved}) === ${JSON.stringify(JSON.stringify([{ name: 'answer', cmd: 'echo bp-$((6*7))', onStart: true }]))})()`);
 
-    const row = `[...document.querySelectorAll('#tree .conn')].find((n) => n.textContent.startsWith('cmdbox'))`;
+    const row = connRow('cmdbox');
     await app.eval(`${row}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
     const answers = `(document.querySelector('.split:not([hidden]) .xterm-rows')?.textContent.match(/bp-42/g) || []).length`;
     await app.waitFor(`${answers} === 1`); // ran on start
-    const paneMenu = await app.eval(`(() => { document.querySelector('.split:not([hidden]) .pane-head').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      const items = [...document.querySelectorAll('#menu button')];
-      items.find((b) => b.textContent === 'Run: answer').click();
-      return items.map((b) => b.textContent); })()`);
+    const paneMenu = await app.menu("document.querySelector('.split:not([hidden]) .pane-head')", 'Run: answer');
     const noDeskRows = (items) => !items.some((x) => x.startsWith('Send Ctrl+Alt+Del') || x.startsWith('Type clipboard'));
     assert.ok(noDeskRows(paneMenu), 'no Ctrl+Alt+Del or Type clipboard in a terminal\'s menu');
-    const menuOf = (target) => app.eval(`(() => { ${target}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      const items = [...document.querySelectorAll('#menu button')].map((b) => b.textContent); document.querySelector('#menu').hidden = true; return items; })()`);
-    assert.ok(noDeskRows(await menuOf("document.querySelector('.tab.active')")), 'not in a terminal tab\'s menu');
-    assert.ok(noDeskRows(await menuOf(row)), 'not in a terminal connection\'s sidebar menu');
+    assert.ok(noDeskRows(await app.menu(activeTab)), 'not in a terminal tab\'s menu');
+    assert.ok(noDeskRows(await app.menu(row)), 'not in a terminal connection\'s sidebar menu');
     await app.waitFor(`${answers} === 2`);
 
     // From the sidebar with no session open: a new one runs "Run on start", then the picked command.
     await app.click('.tab.active .x');
     await app.waitFor(`![...document.querySelectorAll('.pane-head')].some((h) => h.textContent.includes('cmdbox'))`);
-    await app.eval(`(() => { ${row}.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === 'Run: answer').click(); })()`);
+    await app.menu(row, 'Run: answer');
     await app.waitFor(`${answers} === 2 && document.querySelector('.tab.active .t').textContent === 'cmdbox'`);
   });
 
@@ -552,9 +413,6 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     // Somewhere that may be shared: outside the home folder, and not the app's own folder (this run's profile).
     const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'bp-ui-share-')));
     t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
-    const fill = (fields) => app.eval(`(() => { const f = document.querySelector('#edit-form').elements;
-      for (const [k, v] of Object.entries(${JSON.stringify(fields)})) f[k].value = v;
-      f.protocol.dispatchEvent(new Event('change')); })()`);
     // Stands in for the user choosing `dir` in the system's folder dialog, then clicks Choose… in that row.
     const choose = async (dir, row = 0) => {
       await app.main(`require('electron').dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [${JSON.stringify(dir)}] })`);
@@ -563,18 +421,17 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     const sharePath = 'document.querySelector("#edit-form").elements.sharePath.value';
     const boxShown = 'document.querySelector("#edit-dlg .share-box").offsetParent !== null';
     const winbox = '(async () => JSON.stringify((await window.bp.get()).connections.find((c) => c.name === "winbox") || null))()';
-    const onDisk = () => JSON.parse(fs.readFileSync(path.join(app.profile, 'connections.json'), 'utf8')).connections.find((c) => c.name === 'winbox');
+    const onDisk = () => app.onDisk('winbox');
     const editWinbox = async () => {
-      await app.eval(`(() => { [...document.querySelectorAll('#tree .conn')].find((n) => n.textContent.startsWith('winbox')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-        [...document.querySelectorAll('#menu button')].find((b) => b.textContent === 'Edit…').click(); })()`);
+      await app.menu(connRow('winbox'), 'Edit…');
       await app.waitFor('document.querySelector("#edit-dlg").open');
     };
 
     await app.click('#new-conn');
     await app.waitFor('document.querySelector("#edit-dlg").open');
-    await fill({ name: 'winbox', protocol: 'ssh', host: 'win.test' });
+    await app.fill({ name: 'winbox', protocol: 'ssh', host: 'win.test' });
     assert.ok(!(await app.eval(boxShown)), 'no shared folder box for SSH');
-    await fill({ protocol: 'rdp' });
+    await app.fill({ protocol: 'rdp' });
     assert.ok(await app.eval(boxShown), 'shared folder box shown for RDP');
     assert.ok(await app.eval('document.querySelector("#edit-form").elements.sharePath.readOnly'), 'the path cannot be typed');
     await choose(os.homedir());
@@ -653,8 +510,7 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
   });
 
   await t.test('saved password: kept on an edit, asked for again when the server changes, copied by Duplicate only to the same server', async () => {
-    const menuOf = (item) => app.eval(`(() => { [...document.querySelectorAll('#tree .conn')].find((n) => n.textContent.startsWith('pwbox')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === '${item}').click(); })()`);
+    const menuOf = (item) => app.menu(connRow('pwbox'), item);
     const hint = 'document.querySelector("#edit-form").elements.password.placeholder';
     const setHost = (h) => app.eval(`(() => { const i = document.querySelector('#edit-form').elements.host; i.value = '${h}'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     const has = (name) => `(async () => (await window.bp.get()).connections.find((c) => c.name === '${name}')?.hasPassword)()`;
@@ -692,29 +548,25 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
   });
 
   await t.test('clipboard sharing: a choice for RDP and VNC, saved, shown again, and the page follows it', async () => {
-    const fill = (fields) => app.eval(`(() => { const f = document.querySelector('#edit-form').elements;
-      for (const [k, v] of Object.entries(${JSON.stringify(fields)})) f[k].value = v;
-      f.protocol.dispatchEvent(new Event('change')); })()`);
     const shown = 'document.querySelector("#edit-form [name=clipboard]").offsetParent !== null';
-    const onDisk = () => JSON.parse(fs.readFileSync(path.join(app.profile, 'connections.json'), 'utf8')).connections.find((c) => c.name === 'clipbox');
+    const onDisk = () => app.onDisk('clipbox');
 
     await app.click('#new-conn');
     await app.waitFor('document.querySelector("#edit-dlg").open');
     assert.strictEqual(await app.eval('document.querySelector("#edit-form").elements.clipboard.value'), 'both'); // as before the choice existed
     for (const [protocol, want] of [['ssh', false], ['local', false], ['rdp', true], ['vnc', true]]) {
-      await fill({ protocol });
+      await app.fill({ protocol });
       assert.strictEqual(await app.eval(shown), want, protocol);
     }
-    await fill({ name: 'clipbox', protocol: 'vnc', host: 'clip.test', clipboard: 'toRemote' });
+    await app.fill({ name: 'clipbox', protocol: 'vnc', host: 'clip.test', clipboard: 'toRemote' });
     await app.click('#edit-dlg .btn.primary');
     await app.waitFor(`(async () => (await window.bp.get()).connections.some((c) => c.name === 'clipbox' && c.clipboard === 'toRemote'))()`);
     assert.strictEqual(onDisk().clipboard, 'toRemote');
 
-    await app.eval(`(() => { [...document.querySelectorAll('#tree .conn')].find((n) => n.textContent.startsWith('clipbox')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === 'Edit…').click(); })()`);
+    await app.menu(connRow('clipbox'), 'Edit…');
     await app.waitFor('document.querySelector("#edit-dlg").open');
     assert.strictEqual(await app.eval('document.querySelector("#edit-form").elements.clipboard.value'), 'toRemote');
-    await fill({ clipboard: 'off' });
+    await app.fill({ clipboard: 'off' });
     await app.click('#edit-dlg .btn.primary');
     await app.waitFor(`(async () => (await window.bp.get()).connections.some((c) => c.name === 'clipbox' && c.clipboard === 'off'))()`);
 
@@ -742,25 +594,22 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
   });
 
   await t.test('gateway: RDP only, its password never shown, a fingerprint that is not SHA-256 refused, unticked to connect directly', async () => {
-    const fill = (fields) => app.eval(`(() => { const f = document.querySelector('#edit-form').elements;
-      for (const [k, v] of Object.entries(${JSON.stringify(fields)})) f[k].value = v;
-      f.protocol.dispatchEvent(new Event('change')); })()`);
     const boxShown = 'document.querySelector("#edit-dlg .gateway-box").offsetParent !== null';
     const tickShown = 'document.querySelector("#edit-form [name=viaGateway]").offsetParent !== null';
     // With the gateway's fields showing the dialog scrolls and Save may be out of sight, so it is saved the way Enter does.
     const save = () => app.eval('document.querySelector("#edit-form").requestSubmit()');
     const gwbox = '(async () => JSON.stringify((await window.bp.get()).connections.find((c) => c.name === "gwbox") || null))()';
-    const onDisk = () => JSON.parse(fs.readFileSync(path.join(app.profile, 'connections.json'), 'utf8')).connections.find((c) => c.name === 'gwbox');
+    const onDisk = () => app.onDisk('gwbox');
     const fp = 'ab'.repeat(32);
 
     await app.click('#new-conn');
     await app.waitFor('document.querySelector("#edit-dlg").open');
-    await fill({ name: 'gwbox', protocol: 'ssh', host: 'dc01.corp.test' });
+    await app.fill({ name: 'gwbox', protocol: 'ssh', host: 'dc01.corp.test' });
     assert.ok(!(await app.eval(tickShown)), 'no gateway for SSH');
-    await fill({ protocol: 'rdp' });
+    await app.fill({ protocol: 'rdp' });
     assert.ok(await app.eval(tickShown) && !(await app.eval(boxShown)), 'RDP: offered, and out of the way until ticked');
     await app.click('#edit-form [name=viaGateway]');
-    await fill({ gatewayHost: 'gw.test', gatewayUsername: 'me', gatewayPassword: 'gw-secret', serverFingerprint: 'ab'.repeat(20) });
+    await app.fill({ gatewayHost: 'gw.test', gatewayUsername: 'me', gatewayPassword: 'gw-secret', serverFingerprint: 'ab'.repeat(20) });
     assert.ok(await app.eval(boxShown), 'gateway fields shown once ticked');
     await save();
     await app.waitFor(`/fingerprint must be the SHA-256/.test(document.querySelector('#toast').textContent)`);
@@ -768,9 +617,9 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
 
     await app.click('#new-conn');
     await app.waitFor('document.querySelector("#edit-dlg").open');
-    await fill({ name: 'gwbox', protocol: 'rdp', host: 'dc01.corp.test' });
+    await app.fill({ name: 'gwbox', protocol: 'rdp', host: 'dc01.corp.test' });
     await app.click('#edit-form [name=viaGateway]');
-    await fill({ gatewayHost: 'gw.test', gatewayUsername: 'me', gatewayPassword: 'gw-secret', serverFingerprint: fp });
+    await app.fill({ gatewayHost: 'gw.test', gatewayUsername: 'me', gatewayPassword: 'gw-secret', serverFingerprint: fp });
     await save();
     await app.waitFor(`(async () => (await ${gwbox}) !== 'null')()`);
     const seen = JSON.parse(await app.eval(gwbox));
@@ -778,8 +627,7 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     assert.ok(!('gatewayPassword' in seen), 'the page is never shown the gateway password');
     assert.ok(onDisk().gatewayPassword && !JSON.stringify(onDisk()).includes('gw-secret'), 'saved encrypted');
 
-    await app.eval(`(() => { [...document.querySelectorAll('#tree .conn')].find((n) => n.textContent.startsWith('gwbox')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === 'Edit…').click(); })()`);
+    await app.menu(connRow('gwbox'), 'Edit…');
     await app.waitFor('document.querySelector("#edit-dlg").open');
     assert.ok(await app.eval(boxShown), 'shown for a connection with a gateway');
     assert.deepStrictEqual(await app.eval(`(() => { const f = document.querySelector('#edit-form').elements; return [f.gatewayHost.value, f.gatewayPassword.value, f.gatewayPassword.placeholder]; })()`), ['gw.test', '', '•••••• (unchanged)']);
@@ -793,9 +641,8 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     await app.waitFor(`(async () => !('gatewayHost' in JSON.parse(await ${gwbox})))()`);
     assert.ok(!Object.keys(onDisk()).some((k) => /^gateway|^serverFingerprint$/.test(k)), 'nothing of the gateway is left on disk');
     // Gone again: a row under the sidebar grip would turn the next test's drag into a drag of that row.
-    await app.eval(`(() => { const ask = window.confirm; window.confirm = () => true;
-      [...document.querySelectorAll('#tree .conn')].find((n) => n.textContent.startsWith('gwbox')).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === 'Delete').click(); window.confirm = ask; })()`);
+    await app.eval('window.confirm = () => true');
+    await app.menu(connRow('gwbox'), 'Delete');
     await app.waitFor(`![...document.querySelectorAll('#tree .conn')].some((n) => n.textContent.startsWith('gwbox'))`);
   });
 
@@ -835,26 +682,22 @@ test('Save and connect: a new connection, an edited one, and a refused save', as
   t.after(() => app.close());
   const open = 'document.querySelector("#edit-dlg").open';
   const saved = async () => JSON.parse(await app.eval('(async () => JSON.stringify((await window.bp.get()).connections.map((c) => [c.name, c.protocol])))()'));
-  const fill = (fields) => app.eval(`(() => { const f = document.querySelector('#edit-form').elements;
-    for (const [k, v] of Object.entries(${JSON.stringify(fields)})) f[k].value = v;
-    f.protocol.dispatchEvent(new Event('change')); })()`);
   const edit = async () => {
-    await app.eval(`(() => { document.querySelector('#tree .conn').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 50, clientY: 50 }));
-      [...document.querySelectorAll('#menu button')].find((b) => b.textContent === 'Edit…').click(); })()`);
+    await app.menu("document.querySelector('#tree .conn')", 'Edit…');
     await app.waitFor(open);
   };
   const saveAndConnect = '#edit-dlg button[value=connect]';
 
   await app.click('#new-conn');
   await app.waitFor(open);
-  await fill({ name: 'shell', protocol: 'local' });
+  await app.fill({ name: 'shell', protocol: 'local' });
   await app.click(saveAndConnect);
   await app.waitFor(`!${open} && ${count('.tab')} === 1 && ${count('.xterm')} === 1 && document.querySelector('.tab').textContent.includes('shell')`);
   assert.deepStrictEqual(await saved(), [['shell', 'local']]);
 
   // Edited: the same connection, and a second session under its new name beside the one already open.
   await edit();
-  await fill({ name: 'renamed' });
+  await app.fill({ name: 'renamed' });
   await app.click(saveAndConnect);
   await app.waitFor(`!${open} && ${count('.tab')} === 2 && ${count('.xterm')} === 2 && document.querySelector('.tab.active').textContent.includes('renamed')`);
   assert.deepStrictEqual(await saved(), [['renamed', 'local']]);
@@ -870,7 +713,7 @@ test('Save and connect: a new connection, an edited one, and a refused save', as
 
   // Main refuses a fingerprint that is not SHA-256: nothing is saved, so nothing is connected.
   await edit();
-  await fill({ protocol: 'rdp', host: 'win.test', gatewayHost: 'gw.test', serverFingerprint: 'ab' });
+  await app.fill({ protocol: 'rdp', host: 'win.test', gatewayHost: 'gw.test', serverFingerprint: 'ab' });
   await app.eval(`(() => { document.querySelector('#edit-form [name=viaGateway]').click(); document.querySelector('${saveAndConnect}').click(); })()`);
   await app.waitFor(`/fingerprint must be the SHA-256/.test(document.querySelector('#toast').textContent)`);
   await sleep(300);
@@ -891,6 +734,86 @@ test('typing exit closes the session\'s pane, and the tab with its last one', as
   await app.click('.xterm');
   await exit();
   await app.waitFor(`${count('.tab')} === 0 && ${count('.xterm')} === 0`);
+});
+
+// A stand-in SSH server with a host key of its own. `seen` collects what the app asked for and typed.
+function fakeSsh(port = 0) {
+  const seen = { users: [], sizes: [], typed: '' };
+  const server = new Server({ hostKeys: [utils.generateKeyPairSync('ed25519').private] }, (client) => {
+    client.on('error', () => {}); // the app hangs up on a key it does not trust
+    client.on('authentication', (ctx) => {
+      if (ctx.method !== 'password' || ctx.password !== 'not-a-real-one') return ctx.reject(['password']);
+      seen.users.push(ctx.username);
+      ctx.accept();
+    });
+    client.on('session', (accept) => {
+      const session = accept();
+      const size = (accept, _reject, { cols, rows }) => { accept?.(); seen.sizes.push([cols, rows]); };
+      session.on('pty', size).on('window-change', size).on('shell', (accept) => {
+        const shell = accept();
+        shell.write('welcome\r\n');
+        shell.on('data', (d) => {
+          seen.typed += d;
+          if (seen.typed.endsWith('exit\r')) { shell.exit(0); shell.end(); }
+        });
+      });
+    });
+  });
+  return new Promise((r) => server.listen(port, '127.0.0.1', () => r({ server, seen, port: server.address().port })));
+}
+
+test('SSH: signs in, runs on start, types, follows the size, and asks when the host key changes', { timeout: 60000 }, async (t) => {
+  const first = await fakeSsh();
+  t.after(() => first.server.close());
+  const conn = (name, password) => ({ id: name, name, protocol: 'ssh', host: '127.0.0.1', port: first.port, username: 'me', password: Buffer.from('x' + password).toString('base64') });
+  const app = await launch({ ordered: true, connections: [{ ...conn('box', 'not-a-real-one'), commands: [{ name: 'hello', cmd: 'echo hello', onStart: true }] }, conn('wrong', 'something-else')] });
+  t.after(() => app.close());
+  // The same stand-in for the keyring as above; and one for the dialog about a changed key: `answer` is the button pressed.
+  await app.main(`Object.assign(require('electron').safeStorage, { decryptString: (b) => b.toString().slice(1) })`);
+  const answer = (button) => app.main(`require('electron').dialog.showMessageBox = async () => ({ response: ${button} })`);
+  const open = (name) => app.eval(`${connRow(name)}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  const says = (text) => app.waitFor(`document.querySelector('.split:not([hidden]) .xterm-rows')?.textContent.replace(/\\s+/g, ' ').includes(${JSON.stringify(text)})`);
+  const until = async (what, ok) => { for (const end = Date.now() + 10000; !ok(); await sleep(50)) assert.ok(Date.now() < end, `timed out: ${what}`); };
+
+  await open('box');
+  await says('New host key');
+  await says('welcome');
+  await until('the command that runs on start', () => first.seen.typed === 'echo hello\r');
+  assert.deepStrictEqual(first.seen.users, ['me']);
+  const [cols] = first.seen.sizes[0];
+  await app.click('#new-term', SHIFT); // half the room
+  await until('the new size', () => first.seen.sizes.at(-1)[0] < cols);
+  await app.click('.split:not([hidden]) .xterm');
+  await app.type('exit');
+  await app.key('Enter', 'Enter', 13);
+  await app.waitFor(`${visiblePanes} === 1`); // the shell ended by itself: its pane goes
+  assert.strictEqual(first.seen.typed, 'echo hello\rexit\r');
+  await app.click('.tab.active .x');
+
+  // A refused sign-in stays, so that it can be read.
+  await open('wrong');
+  await says('All configured authentication methods failed');
+  await says('session ended');
+  await app.click('.tab.active .x');
+
+  // Another key at the same address: asked about, refused with Cancel, and taken only when you say so.
+  await new Promise((r) => first.server.close(r));
+  const second = await fakeSsh(first.port);
+  t.after(() => second.server.close());
+  await answer(0);
+  await open('box');
+  await says('has CHANGED');
+  await says('Not trusted: connection refused');
+  assert.deepStrictEqual(second.seen.users, [], 'the password was not sent');
+  await app.click('.tab.active .x');
+  await answer(1);
+  await open('box');
+  await says('Trusted the new host key');
+  await says('welcome');
+  await app.click('.tab.active .x');
+  await answer(0); // and now it is the known one: not asked about again
+  await open('box');
+  await says('welcome');
 });
 
 // The whole way to a new version, with a stand-in for GitHub and a small script as "the new AppImage".

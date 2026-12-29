@@ -1,10 +1,10 @@
 # Shared folders: what has been checked, and what to check on Windows
 
-RDP shared folders ([README](../README.md#features), [walkthrough §8](../WALKTHROUGH.md#shared-folders-a-guacd-of-its-own)) rest on three things that only a real run can prove: Docker starting guacd the way `guacd.js` asks, guacd's drive redirection, and how the RDP server treats the drive. This page says which of those have been run, how to run them again, and what is still unseen.
+RDP shared folders ([README](../README.md#features), [walkthrough §8](../WALKTHROUGH.md#shared-folders-a-guacd-of-its-own)) rest on three things that only a real run can prove: Docker starting guacd the way `sharebox.js` asks, guacd's drive redirection, and how the RDP server treats the drive. This page says which of those have been run, how to run them again, and what is still unseen.
 
 ## Checked automatically, on every pull request
 
-`npm run test:share` (`scripts/share.itest.js`, the `share` job in CI) runs the app's own connection code against the real `guacamole/guacd:1.6.0` image (pinned by digest in `guacd.js`) and an **xrdp** server standing in for Windows, then looks at the drive from inside the RDP session:
+`npm run test:share` (`scripts/share.itest.js`, the `share` job in CI) runs the app's own connection code against the real `guacamole/guacd:1.6.0` image (pinned by digest in `docker.js`) and an **xrdp** server standing in for Windows, then looks at the drive from inside the RDP session:
 
 | Check | Read-only share | Writable share |
 | --- | --- | --- |
@@ -92,7 +92,7 @@ xrdp is not Windows. Before relying on the feature, connect to a real Windows ho
 
 ## Refused, with the reason
 
-A share does not start on these, and the message names which one it is. banana-phone tells them apart from what `docker info` and `docker version` report (`shareBlocker` in `guacd.js`). Which of them to support properly is still to be decided.
+A share does not start on these, and the message names which one it is. banana-phone tells them apart from what `docker info` and `docker version` report (`shareBlocker` in `sharebox.js`). Which of them to support properly is still to be decided.
 
 - **Rootless Docker** (`name=rootless` among the security options) and **Podman** (its own `docker` command, or the real one talking to Podman's socket). The container runs with `--user <your uid>`, which those map to a different user on the host, so the folder would be unreadable or files would arrive with the wrong owner.
 - **Docker that enforces SELinux** (`name=selinux`; Fedora, RHEL). The folder is mounted without relabelling it, so the container is denied. Relabelling a folder you also use elsewhere is not something to do silently. Docker lists SELinux whenever it was started with it, so a system set to permissive is refused too.
