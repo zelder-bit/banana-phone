@@ -3,6 +3,7 @@ import { FitAddon } from '../node_modules/@xterm/addon-fit/lib/addon-fit.mjs';
 import { clean } from './clipboard.js';
 import { FRUITS, ICONS, inFolder, parentOf, matches, account, gatewayWho } from './shared.mjs';
 import { isDesk, remoteDesktops } from './remote.js';
+import { updates } from './update.js';
 import { leaves, preset, kindOf, append, insert, map } from './layout.mjs';
 
 const $ = (s) => document.querySelector(s);
@@ -990,6 +991,10 @@ window.bp.onExit((id, clean) => {
 // ---------------------------------------------------------------- remote desktops (remote.js)
 
 const { openRemote, deskRows, sendCtrlAltDel } = remoteDesktops({ el, status, toast, closePane, unfull, showPane, gotClient: (p) => p === fsPane && fsControls() });
+
+// ---------------------------------------------------------------- updates (update.js)
+
+updates({ $, el, errText, openSessions: () => allPanes().length });
 
 // ---------------------------------------------------------------- shortcuts
 

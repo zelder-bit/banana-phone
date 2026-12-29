@@ -74,7 +74,9 @@ banana-phone/
 ├── guacd.js            starts guacd (Docker, or the installed one), runs the bridge, makes tokens
 ├── pagefilter.js       on the bridge: drops the page's requests for files before guacd sees them
 ├── share.js            shared folders: which folders may be shared, what the user agreed to (pure logic)
+├── updater.js          finds, downloads, checks and installs a new release's AppImage (no Electron code)
 ├── store.test.js       tests for store.js
+├── updater.test.js     tests for updater.js
 ├── guacd.test.js       tests for tokens, the RDP identity check and shared folders' containers
 ├── share.test.js       tests for share.js
 ├── layout.test.js      tests for renderer/layout.mjs
@@ -98,6 +100,7 @@ banana-phone/
     ├── fruit.css       theme (light "orchard" and dark "night grove")
     ├── app.js          all interface behaviour, except remote desktops
     ├── remote.js       remote desktop panes (RDP, VNC through Guacamole) and their menu actions
+    ├── update.js       the Update button, the version in the sidebar, and the update dialog
     ├── clipboard.js    copy/paste between this computer and remote desktops
     ├── shared.mjs      pure helpers both sides use: fruit list, folder paths, search rule, clipboard words, gateway port
     ├── layout.mjs      the split tree: how a tab's panes are arranged (pure logic)
@@ -110,7 +113,7 @@ Who loads whom:
 
 ```
 electron .  ──▶ main.js ──require──▶ store.js ──require──▶ renderer/shared.mjs
-                  │      └─require──▶ guacd.js, share.js, ssh2, node-pty   (guacd.js and share.js require store.js too, for the gateway's port)
+                  │      └─require──▶ guacd.js, share.js, updater.js, ssh2, node-pty   (guacd.js and share.js require store.js too, for the gateway's port)
                   │
                   └─ new BrowserWindow({ preload: preload.js })
                            │
@@ -118,7 +121,7 @@ electron .  ──▶ main.js ──require──▶ store.js ──require─�
                                      ├─ <link> fruit.css, xterm.css
                                      └─ <script type="module"> app.js
                                               └─ import xterm, addon-fit, clipboard.js,
-                                                        shared.mjs, layout.mjs, remote.js
+                                                        shared.mjs, layout.mjs, update.js, remote.js
                                                                                   └─ import guacamole-common-js,
                                                                                             clipboard.js, shared.mjs
 ```
@@ -425,7 +428,7 @@ The edit dialog says what will happen. Its password box shows `(unchanged)` or `
 ### Imports and state
 
 ```js
-const { app, BrowserWindow, ipcMain, safeStorage, Menu, dialog, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, safeStorage, Menu, dialog, clipboard, net, shell } = require('electron');
 const { Client } = require('ssh2');
 const pty = require('node-pty');
 const store = require('./store');
@@ -800,6 +803,41 @@ app.whenReady().then(() => {
 * If the page reloads, its terminals are gone, so `did-start-loading` closes their shells in main too, rather than leaving orphan processes.
 * `will-navigate` and `setWindowOpenHandler` stop the window from ever leaving the app's own page or opening pop-ups.
 
+### Updating itself
+
+The work is in `updater.js`, which knows nothing about Electron, so `updater.test.js` can test it with plain Node. `main.js` keeps the state (what was found, how far the download is, what is installed) and answers the page's `update:` messages with it. It takes four steps.
+
+**1. Look.** `latest` asks GitHub's API for the newest release. Each file there comes with a SHA-256 digest that GitHub worked out itself. A release without the expected AppImage, or without a digest, is shown but not offered for installing. The download address is put together from the version, not copied from the answer. `newer` compares versions number by number, because as text `"0.10.0"` comes before `"0.9.3"`.
+
+**2. May this copy be replaced?** An AppImage is one file. When it starts, it mounts its contents in a temporary folder and sets two environment variables: `APPIMAGE` (the file) and `APPDIR` (the mount). `APPIMAGE` alone is not enough to go by:
+
+```js
+    if (!fs.realpathSync(execPath).startsWith(fs.realpathSync(APPDIR) + path.sep)) return none;
+```
+
+Programs inherit environment variables. If you run banana-phone from source in the terminal of an editor that is itself an AppImage, `APPIMAGE` names the *editor*, and an update would overwrite it. So the running program must lie inside `APPDIR`.
+
+**3. Install.** `install` downloads to a hidden file next to the AppImage, named after this process so that a second copy (another profile) updating at the same time has its own, and checks its size and digest, and only then does this:
+
+```js
+    fs.renameSync(part, target);
+```
+
+A rename within one folder is all or nothing, so at every moment there is either the whole old AppImage or the whole new one. The running app is not disturbed: it has the old file open, and Linux keeps a replaced file until nobody uses it. On any error the hidden file is removed and the old AppImage is untouched. The timeout is for silence, not for the whole download, so a slow line is fine.
+
+**4. Restart, when you say so.** The new copy may only start once the old one has ended, because of the single-instance lock. So `will-quit` leaves a tiny shell script behind that waits for this process and then starts the AppImage:
+
+```js
+    const [cmd, args] = updater.relaunch(process.pid, startAfter, process.argv.slice(1)); // your own options, such as --no-sandbox, again
+    spawn(cmd, args, { detached: true, stdio: 'ignore', cwd: os.homedir(), env: shellEnv() }).unref();
+```
+
+* `detached: true` and `.unref()` let it outlive banana-phone. The file name and options are passed as arguments, never pasted into the script, so odd characters in them mean nothing to the shell.
+* The script closes the file descriptors it inherited (`exec 3>&- …`). One of them is a pipe through which the AppImage's mount notices that nobody uses it any more; kept open, the old version would stay mounted for as long as the new one runs.
+* Electron has `app.relaunch()` for this, but its helper is a program inside the old AppImage, which is being unmounted at that very moment.
+
+On the page's side, `renderer/update.js` has one function, `now()`, that turns main's state into the dialog's title, text and main button. It looks by itself at start and once a day (only in the packaged app, and not if you untick the box, which is kept in `localStorage`), and then shows nothing but the button in the top bar.
+
 ### Quitting cleanly
 
 ```js
@@ -859,6 +897,12 @@ The full list of channels:
 | `win:minimize` | send | minimize the window |
 | `win:left-fullscreen` | main → page | the window left full screen without the page asking (not sent for a minimize) |
 | `clipboard:write` | send | put text on the system clipboard |
+| `update:get` | invoke | the state of updates: this version, the newer one found, download progress, what is installed; asks nobody |
+| `update:check` | invoke | ask GitHub for the newest release, then the same answer |
+| `update:install` | invoke | download, check and install what the last check found; answers when it is in place. Takes no arguments: the page cannot say what or from where |
+| `update:restart` | invoke | quit, and start the installed update; refused if there is none |
+| `update:page` | invoke | open the releases page in your browser (a fixed address) |
+| `update:progress` | main → page | how much of the download has arrived, 0 to 1 |
 
 Every `store:` channel that changes something answers the same way, with the new view plus a `result` (see `change` in [§6](#ipc-handlers-for-the-store)), so the page can pass the answer straight to `refresh`.
 
@@ -2940,9 +2984,13 @@ You hold **Shift** and double-click `dc01` (RDP, `admin` / `CORP`) while an SSH 
 | Shell injection | `docker` is called with `execFile` and an argument array, never a shell string. |
 | Clipboard leaking to remote hosts | Only text, and only to the remote pane you click into; each RDP or VNC connection can share it one way only or not at all, which guacd enforces (`disable-copy`, `disable-paste` in the token); the page can read the clipboard through `clipboard:read`, but the CSP leaves it nowhere to send it except localhost. |
 | A bad bulk edit | Preview with checkboxes, a confirmation, and `connections.json.bak` before every bulk edit or delete. |
+| An update that is damaged, cut short or swapped on the way | Everything goes over HTTPS to GitHub. The file's size and SHA-256 must be what GitHub's API announced for that release before it replaces anything, and only a higher version is offered. |
+| The page abusing the updater | It can only say "check", "install" and "restart". The repository is fixed in `updater.js`, and main decides what is installed and where. |
 | Half-written file after a crash | Write to `.tmp`, then atomic rename. |
 
 Known trade-offs of shared folders: the remote computer, and anything running on it, can read the whole shared folder (and change it, if you allowed that) for as long as the session is open; what it writes there is as trustworthy as that computer, so think before opening or running it; an ordinary folder that happens to hold secrets is not recognised as such; and a drive plugged in during a session shows up in the next one, once the last session of that connection has been closed for about ten seconds (up to a minute more if a pane of it was started and never connected).
+
+Known trade-off of updates: they are as trustworthy as the GitHub repository. The AppImage is not signed separately, so someone who could publish a release there could ship an update. Looking for updates tells GitHub your IP address, as visiting the releases page does.
 
 Known trade-offs: the first connection to a server is trusted without proof (the nature of trust on first use: check the fingerprint shown in the toast if it matters); VNC connections cannot be verified at all; anyone who can run Docker commands as your user can also inspect the guacd container; and where Docker is not installed and the guacd installed on the computer runs instead, it runs as you and obeys whoever connects to its localhost port, so on a computer shared with people you do not trust, another account could use it to reach your files while it runs. Use Docker there.
 
@@ -3041,6 +3089,8 @@ The connection to DevTools uses the `WebSocket` class that Node has built in sin
 ```
 
 If the app crashes, `ws.onclose` rejects every request still waiting, so the test fails at once with a clear message instead of hanging. `cleanup()` kills the app, **waits for it to exit**, and only then deletes the throwaway profile. Electron still writes to it while shutting down, so deleting first would leave files behind.
+
+One more test is about updates, from finding one to running it. Through `app.main` it replaces `net.fetch` with a stand-in for GitHub and makes the app believe it runs from an AppImage in a temporary folder. It checks that a copy run from source is only pointed to the releases page, that the same version is not offered, that a damaged download changes nothing, that a good one replaces the file, and that **Restart now** ends the app and starts the new file (here a small script that leaves a mark).
 
 ### Keeping this document honest
 
@@ -3256,6 +3306,7 @@ The second job publishes it:
 
 * `needs: build` makes it wait for, and depend on, the build job.
 * `permissions: contents: write` lets the job's built-in token create releases; by default it can only read. Only this job gets that permission; the job that runs `npm ci` and third-party install scripts never holds a token that can write to the repository.
+* Running copies of the app find the release through GitHub's API and install its AppImage (see [§6](#updating-itself)). They look for the name `banana-phone-<version>.AppImage`, electron-builder's default, so renaming it would end in-app updates.
 * `gh release create` makes the release and uploads the files. `--generate-notes` writes the release notes from the merged pull requests since the previous tag.
 
 ## 15. JavaScript syntax cheat sheet
