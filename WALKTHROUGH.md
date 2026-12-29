@@ -511,7 +511,7 @@ change('store:save', ({ password, gatewayPassword, shareOk, ...conn }) => {
   const list = Array.isArray(conn.shares) ? conn.shares : [];
   if (list.some((s) => !mayShare(s?.path))) throw new Error('Not saved: choose the shared folder with the Choose… button.');
   if (list.length) share.together(list);
-  store.upsert(data, conn); // its return value holds the encrypted password, so it is not passed on
+  return store.upsert(data, conn).id; // the id only: the rest of what upsert returns holds the encrypted password
 });
 change('store:delete', (id) => store.remove(data, id), true);
 change('store:addFolder', (f) => store.addFolder(data, f));
@@ -524,7 +524,7 @@ change('store:move', (kind, id, to, before) => (kind === 'conn' ? store.moveConn
 
 `shareOk` is taken out of what the page sent and thrown away, and a list of shared folders is saved only if you chose every folder in it in the system's folder dialog (or it is already saved); both are explained in [§8](#shared-folders-which-folders-and-who-agrees).
 
-When you edit a connection and leave the password field empty, the page does not send `password` at all, so `upsert`'s merge keeps the old encrypted one, unless the host, port, type or username changed ([§5](#5-storejs-saving-connections-and-bulk-edits): a saved password stays with its server and account). `store:save`'s function has a body in braces and no `return`, so its `result` is `undefined`: `upsert` returns the saved connection, encrypted password included, and that must not travel back to the page. `(kind === 'conn' ? store.moveConn : store.moveFolder)(…)` picks one of two functions with the ternary operator and calls it straight away.
+When you edit a connection and leave the password field empty, the page does not send `password` at all, so `upsert`'s merge keeps the old encrypted one, unless the host, port, type or username changed ([§5](#5-storejs-saving-connections-and-bulk-edits): a saved password stays with its server and account). `store:save`'s `result` is the saved connection's id and nothing more, which is how the page can connect to a connection it has only just made: `upsert` returns the connection with its encrypted password, and that must not travel back to the page. `(kind === 'conn' ? store.moveConn : store.moveFolder)(…)` picks one of two functions with the ternary operator and calls it straight away.
 
 Removing a saved password needs a third state besides "new password" and "keep it". The edit dialog shows a **Remove the saved password** checkbox when the connection has one, and the page then sends an empty string:
 
@@ -1962,13 +1962,21 @@ document.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = () => b.c
 * The edit and prompt dialogs act on the form's **`submit`** event, not on the dialog's `close` event. `submit` fires at the moment you press Save or Enter (the Cancel button is not a submit button), while the form still holds what you typed. `close` fires for Save, Cancel and Esc alike, and Chromium may deliver it late, even after the dialog has been reopened with other values. See [§13](#13-tests-and-ci) for the bug this caused.
 
 ```js
-  form.onsubmit = async () => {
-    const f = form.elements;
+  form.onsubmit = async (e) => {
+    const andConnect = e.submitter?.value === 'connect'; // Enter presses Save, the first submit button
 ```
 
 ```js
     d.querySelector('form').onsubmit = () => res($('#prompt-in').value.trim()); // OK or Enter
     d.onclose = () => { if (!d.open) res(null); }; // Esc/Cancel; a late close arriving after a reopen is ignored
+```
+
+* The edit dialog has two submit buttons, **Save** and **Save and connect**; the event's `submitter` is the one that was pressed. Save comes first in the HTML, so Enter only saves. Save and connect saves in the same way, then opens the saved connection in a new tab, as a double-click in the sidebar does. A session that is already open stays as it is. If main refuses the save, `await` throws, so nothing is connected:
+
+```js
+    const v = await window.bp.save(conn); // a refused save rejects (toasted), and nothing is connected
+    refresh(v);
+    if (andConnect) connect(v.result); // the saved connection's id, which main makes up for a new one
 ```
 
 * `ask()` returns a Promise that settles exactly once. OK resolves it with the text. A later `res(null)` from the close that follows does nothing, because a Promise that has already settled ignores further calls. Assigning `onsubmit`/`onclose` (rather than `addEventListener`) **replaces** the previous opening's handler instead of stacking another one.
@@ -3017,6 +3025,8 @@ Page updates are not instant, so instead of sleeping for a guessed time the test
 Two subtests are about the split tree. One fills a tab with eight terminals, checks the grid's rows are 3 + 3 + 2, and that a ninth opens a new tab. The other starts from a 2×2 grid and uses a pane header's **Split down** and **Split right**. It measures every pane to see that the new one took half of the split pane's space and nothing else moved, drags the gutter three levels down, splits again with Shift+Terminal, checks that **Duplicate** gives a tab with the same measurements, and closes the extra panes to see the splits collapse back to the 2×2. The tree's own rules (`preset`, `insert`, `map`) are checked without a window in `layout.test.js`, which `npm test` runs.
 
 One subtest is about shared folders. It fills in the edit dialog and checks that the box is shown for RDP only, that the path cannot be typed, that choosing the home folder is refused with the reason in a toast, that a chosen folder is saved by its real path and read-only unless the checkbox is ticked, that **Add a folder** gives a second folder a row and a mode of its own while a row left empty is ignored, that the same folder chosen twice is refused, that ✕ takes a folder out, and that ✕ on the last row removes the share. The system's folder dialog cannot be clicked from DevTools, so the test replaces it: `app.main(expr)` runs an expression in the main process through Node's inspector (`launch` waits for the inspector's address to be printed before it returns), and the test uses it to swap `dialog.showOpenDialog` for a function that answers with the folder the test wants "chosen". It also plays a misbehaving page. It sends `store:save` paths nobody chose (a folder that exists, one that does not, the home folder, `/etc`), alone and in a list beside a folder that was chosen, and checks that all get the very same refusal and nothing is saved; and it sends a made-up `shareOk` and then reads this run's `connections.json` (`app.profile` is the throwaway profile's folder) to see that it never reached the file. A second, short test starts the app with a `connections.json` that already holds a share in the old single-folder form (`launch(saved)` writes it into the profile first) and checks that editing and duplicating that connection save without any choosing, while a path that is not saved is still refused, alone or in a list. The question before sharing is a system dialog too, and is covered by `share.js`'s unit tests and the hand check in `docs/shared-folders-check.md`.
+
+A separate test, with an app of its own, is about **Save and connect**. It makes a local terminal connection with that button and checks that it is saved once and opens in a tab, edits it the same way and checks that a second tab opens under the new name, and checks that a save main refuses opens nothing.
 
 Another is about the clipboard choice. It checks that the box is shown for RDP and VNC only, that the choice is saved and shown again, and that a made-up word sent to `store:save` reaches the file as `'off'`. It then loads `clipboard.js` in the page (`import()`) and runs `shareClipboard` with a stand-in for the Guacamole client, once per word, to see which directions it serves. No remote desktop is involved, so that guacd really drops the clipboard is not tested here.
 
