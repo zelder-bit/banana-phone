@@ -10,6 +10,7 @@ const dns = require('dns');
 const url = require('url');
 const GuacamoleLite = require('guacamole-lite');
 const Crypt = require('guacamole-lite/lib/Crypt');
+const ClientConnection = require('guacamole-lite/lib/ClientConnection');
 require('./pagefilter'); // before any session: the page's requests for files never reach guacd
 const { clipboardWays, gatewayPort } = require('./renderer/shared.mjs');
 
@@ -112,6 +113,18 @@ async function forgetDeadGuacd() {
   if (port && !(await portOpen(port)) && starting === was) starting = null; // unless someone else already started the next one
 }
 
+// guacamole-lite opens the socket to guacd itself; this sets it up the moment it exists, before any byte arrives.
+// - UTF-8: guacamole-lite turns each chunk into text on its own, so a character whose bytes straddle two chunks
+//   (clipboard text, file names) came out as two U+FFFD. With the encoding set, Node keeps the split bytes for the next chunk.
+// - Nagle: mouse moves are tiny messages, and with Nagle's algorithm on each waits for guacd to acknowledge the one
+//   before (8 ms typical, up to 40 ms, measured). For a share this does nothing (its connection is a unix socket),
+//   and the `nc` hop inside the share's container keeps Nagle on.
+const connect = ClientConnection.prototype.connect;
+ClientConnection.prototype.connect = function (...args) {
+  connect.apply(this, args);
+  this.guacdClient.guacdConnection.setEncoding('utf8').setNoDelay(true);
+};
+
 let bridge, bridgeServer;
 function ensureBridge() {
   if (bridge) return bridge;
@@ -122,10 +135,6 @@ function ensureBridge() {
       { crypt: { cypher: 'AES-256-CBC', key }, log: { level: 'ERRORS' }, maxInactivityTime: 0 },
     );
     server.webSocketServer.on('listening', () => resolve(server.webSocketServer.address().port));
-    // Mouse moves are tiny messages: with Nagle's algorithm on, each waits for guacd to acknowledge the one
-    // before (8 ms typical, up to 40 ms, measured). guacamole-lite never turns it off. For a share this does
-    // nothing (its connection is a unix socket), and the `nc` hop inside the share's container keeps Nagle on.
-    server.on('open', (c) => c.guacdClient.guacdConnection.setNoDelay(true));
   });
   return bridge;
 }
