@@ -19,7 +19,7 @@ async function launch(saved) {
   let log = '';
   proc.stderr.on('data', (d) => { log += d; });
   // Runs an expression in the main process, through Node's inspector: for what no click in the page
-  // can reach, such as the system's folder dialog.
+  // can reach, such as the system's folder dialog. Gives back its value, if that is a string, number or the like.
   let inspector; // its address, set below once Node has printed it
   const main = (expr) => new Promise((resolve, reject) => {
     const ws = new WebSocket(inspector);
@@ -29,7 +29,7 @@ async function launch(saved) {
       const d = JSON.parse(e.data);
       if (d.id !== 1) return;
       ws.close();
-      d.error || d.result.exceptionDetails ? reject(new Error(`main process: ${JSON.stringify(d.error || d.result.exceptionDetails)}`)) : resolve();
+      d.error || d.result.exceptionDetails ? reject(new Error(`main process: ${JSON.stringify(d.error || d.result.exceptionDetails)}`)) : resolve(d.result.result.value);
     };
   });
   const cleanup = async () => { proc.kill(); await exited; fs.rmSync(profile, { recursive: true, force: true }); };
