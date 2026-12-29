@@ -140,6 +140,8 @@ A separate test, **typing exit closes the session's pane, and the tab with its l
 
 Another, **SSH: signs in, runs on start, types, follows the size, and asks when the host key changes**, connects to a small SSH server the test starts on this computer. It checks that the saved password signs in, that a new host key is announced and saved, that a "Run on start" command and what you type arrive, that the server hears of a new size, that `exit` closes the pane, and that a refused sign-in stays on screen. Then the server comes back with another key: Cancel refuses it before the password is sent, Trust connects, and the next time it is not asked about. The keyring and the dialog are stand-ins.
 
+**SSH: a size changed while connecting reaches the server, and split characters arrive whole** uses the same server, but holds it back. The pane is made narrower while the sign-in waits, and again while the shell is being opened: the shell must be asked for at the first new size, and the server must then hear of the second. The server also sends its text one byte at a time, as normal and as error output, and the characters must come out whole.
+
 The last, **update: found, refused when damaged, installed, and started after a restart**, goes the whole way to a new version with a stand-in for GitHub and a small script as the new AppImage.
 
 The two drag steps do not use a real mouse drag. Real mouse drags sent through DevTools do not start HTML drag-and-drop, so the test fires synthetic `dragstart`, `dragover` and `drop` events on the row and the folder. It proves the drop handling works, not that a real mouse drag starts one. (The two gutter steps do use real mouse events.)

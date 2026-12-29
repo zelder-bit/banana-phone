@@ -27,12 +27,15 @@ function shells({ send, sessions, dec, trust, confirmChanged }) {
     const password = dec(conn.password);
 
     client.on('ready', () => {
+      const asked = [cols, rows];
       client.shell({ term: 'xterm-256color', cols, rows }, (err, s) => {
         if (err) { out(`\r\n${err.message}\r\n`); return client.end(); }
         stream = s;
+        if (cols !== asked[0] || rows !== asked[1]) s.setWindow(rows, cols, 0, 0); // resized while the shell was being opened
         for (const d of start) s.write(d); // saved commands wait for the shell; keys typed before it are dropped (below)
-        s.on('data', (d) => out(d.toString('utf8')));
-        s.stderr.on('data', (d) => out(d.toString('utf8')));
+        // Not d.toString() per chunk: a character whose bytes are split over two chunks would come out as two U+FFFD.
+        s.setEncoding('utf8').on('data', out);
+        s.stderr.setEncoding('utf8').on('data', out);
         s.on('exit', (code, signal) => { exited = !signal; }); // the shell ended by itself (exit, logout), not killed
         s.on('close', () => { client.end(); });
       });
@@ -69,7 +72,7 @@ function shells({ send, sessions, dec, trust, confirmChanged }) {
     });
     return {
       write: (d) => stream?.write(d),
-      resize: (c, r) => stream?.setWindow(r, c, 0, 0),
+      resize: (c, r) => { cols = c; rows = r; stream?.setWindow(r, c, 0, 0); }, // before the shell exists: it opens at this size
       close: () => client.end(),
     };
   }

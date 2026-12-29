@@ -590,11 +590,14 @@ function openSsh(id, conn, cols, rows, start) {
   const password = dec(conn.password);
 
   client.on('ready', () => {
+    const asked = [cols, rows];
     client.shell({ term: 'xterm-256color', cols, rows }, (err, s) => {
       if (err) { out(`\r\n${err.message}\r\n`); return client.end(); }
       stream = s;
-      s.on('data', (d) => out(d.toString('utf8')));
-      s.stderr.on('data', (d) => out(d.toString('utf8')));
+      if (cols !== asked[0] || rows !== asked[1]) s.setWindow(rows, cols, 0, 0); // resized while the shell was being opened
+      // Not d.toString() per chunk: a character whose bytes are split over two chunks would come out as two U+FFFD.
+      s.setEncoding('utf8').on('data', out);
+      s.stderr.setEncoding('utf8').on('data', out);
       s.on('exit', (code, signal) => { exited = !signal; }); // the shell ended by itself (exit, logout), not killed
       s.on('close', () => { client.end(); });
     });
@@ -609,6 +612,7 @@ function openSsh(id, conn, cols, rows, start) {
 
 * `client.on('ready', fn)` registers an **event listener**: `ssh2` calls `fn` later, when the SSH handshake and login have finished. Node code is full of this pattern: you describe what to do *when* something happens.
 * `client.shell({ term, cols, rows }, callback)` asks the server for an interactive shell with a pseudo-terminal of the given size. `term: 'xterm-256color'` tells programs like `vim` and `htop` which escape codes the terminal understands (xterm.js understands xterm's).
+* `setEncoding('utf8')` makes the stream hand over text instead of bytes. The network cuts the output anywhere, also in the middle of a character such as `é` (two bytes); the stream keeps the first half until the rest arrives. Decoding each piece on its own would show `��`.
 * `` `…${err.message}…` `` is a **template literal**: backticks allow `${expression}` inside a string.
 * `\r\n` is carriage return + line feed: terminals need both to start a new line at column 0.
 * `\x1b[31m … \x1b[0m` are **ANSI escape codes**. `\x1b` is the Escape character; `[31m` means "red text", `[0m` means "reset". That is how the error appears red in the terminal.
@@ -718,12 +722,12 @@ Finally `openSsh` returns the common session shape:
 ```js
   return {
     write: (d) => stream?.write(d),
-    resize: (c, r) => stream?.setWindow(r, c, 0, 0),
+    resize: (c, r) => { cols = c; rows = r; stream?.setWindow(r, c, 0, 0); }, // before the shell exists: it opens at this size
     close: () => client.end(),
   };
 ```
 
-The page gets the session id back as soon as connecting *starts*, but the shell (`stream`) only exists once the login is done. `stream?.write(d)` uses optional chaining: keys typed in between are dropped on purpose, because you can't see what you are typing into yet (it might be a password meant for a dialog, which would otherwise run as a command and land in the shell's history). Saved commands are different: they come in as `start`, already ending in `'\r'`, and the shell callback types them with `for (const d of start) s.write(d);` once the shell exists. `stream?.setWindow` works the same way: a resize before the shell exists does nothing, and the shell opens at the latest size anyway.
+The page gets the session id back as soon as connecting *starts*, but the shell (`stream`) only exists once the login is done. `stream?.write(d)` uses optional chaining: keys typed in between are dropped on purpose, because you can't see what you are typing into yet (it might be a password meant for a dialog, which would otherwise run as a command and land in the shell's history). Saved commands are different: they come in as `start`, already ending in `'\r'`, and the shell callback types them with `for (const d of start) s.write(d);` once the shell exists. A resize before the shell exists is not dropped: `resize` always notes the new `cols` and `rows`, and the shell is asked for at whatever they are by then. If they change once more between asking and getting the shell, the callback sees that they differ from `asked` and sends the new size.
 
 ### Local terminals
 
@@ -3139,7 +3143,7 @@ The connection to DevTools uses the `WebSocket` class that Node has built in sin
 
 If the app crashes, `ws.onclose` rejects every request still waiting, so the test fails at once with a clear message instead of hanging. `cleanup()` kills the app, **waits for it to exit**, and only then deletes the throwaway profile. Electron still writes to it while shutting down, so deleting first would leave files behind.
 
-Another test, also with an app of its own, is about SSH. It starts a small SSH server with `ssh2`, the library the app connects with, and signs in to it: a new host key is saved, the "Run on start" command and the keys you press arrive, a refused password stays on screen, and a server that comes back with another key is refused until you trust it.
+Another test, also with an app of its own, is about SSH. It starts a small SSH server with `ssh2`, the library the app connects with, and signs in to it: a new host key is saved, the "Run on start" command and the keys you press arrive, a refused password stays on screen, and a server that comes back with another key is refused until you trust it. A second SSH test holds that server back, first at the sign-in and then at the shell, changes the pane's width each time and checks that the server ends up with the last size. It also sends every byte of `é€🍌` on its own and checks that they show whole.
 
 One more test is about updates, from finding one to running it. Through `app.main` it replaces `net.fetch` with a stand-in for GitHub and makes the app believe it runs from an AppImage in a temporary folder. It checks that a copy run from source is only pointed to the releases page, that the same version is not offered, that a damaged download changes nothing, that a good one replaces the file, and that **Restart now** ends the app and starts the new file (here a small script that leaves a mark).
 

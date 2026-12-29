@@ -737,26 +737,27 @@ test('typing exit closes the session\'s pane, and the tab with its last one', as
 });
 
 // A stand-in SSH server with a host key of its own. `seen` collects what the app asked for and typed.
-function fakeSsh(port = 0) {
+// signIn and open: called with a function that lets the app in, or gives it its shell. greet: writes the first output.
+function fakeSsh(port = 0, { signIn = (go) => go(), open = (go) => go(), greet = (shell) => shell.write('welcome\r\n') } = {}) {
   const seen = { users: [], sizes: [], typed: '' };
   const server = new Server({ hostKeys: [utils.generateKeyPairSync('ed25519').private] }, (client) => {
     client.on('error', () => {}); // the app hangs up on a key it does not trust
     client.on('authentication', (ctx) => {
       if (ctx.method !== 'password' || ctx.password !== 'not-a-real-one') return ctx.reject(['password']);
       seen.users.push(ctx.username);
-      ctx.accept();
+      signIn(() => ctx.accept());
     });
     client.on('session', (accept) => {
       const session = accept();
       const size = (accept, _reject, { cols, rows }) => { accept?.(); seen.sizes.push([cols, rows]); };
-      session.on('pty', size).on('window-change', size).on('shell', (accept) => {
+      session.on('pty', size).on('window-change', size).on('shell', (accept) => open(() => {
         const shell = accept();
-        shell.write('welcome\r\n');
+        greet(shell);
         shell.on('data', (d) => {
           seen.typed += d;
           if (seen.typed.endsWith('exit\r')) { shell.exit(0); shell.end(); }
         });
-      });
+      }));
     });
   });
   return new Promise((r) => server.listen(port, '127.0.0.1', () => r({ server, seen, port: server.address().port })));
@@ -814,6 +815,45 @@ test('SSH: signs in, runs on start, types, follows the size, and asks when the h
   await answer(0); // and now it is the known one: not asked about again
   await open('box');
   await says('welcome');
+});
+
+test('SSH: a size changed while connecting reaches the server, and split characters arrive whole', { timeout: 60000 }, async (t) => {
+  let letIn, giveShell;
+  const { server, seen, port } = await fakeSsh(0, {
+    signIn: (go) => { letIn = go; },
+    open: (go) => { giveShell = go; },
+    greet: async (shell) => {
+      for (const [out, name] of [[shell, 'out'], [shell.stderr, 'err']]) {
+        const bytes = Buffer.from(`${name}: é€🍌.\r\n`);
+        for (const b of bytes) { out.write(Buffer.from([b])); await sleep(5); } // one byte at a time: every character is cut
+      }
+    },
+  });
+  t.after(() => server.close());
+  const app = await launch({ connections: [{ id: 'box', name: 'box', protocol: 'ssh', host: '127.0.0.1', port, username: 'me', password: Buffer.from('xnot-a-real-one').toString('base64') }] });
+  t.after(() => app.close());
+  await app.main(`Object.assign(require('electron').safeStorage, { decryptString: (b) => b.toString().slice(1) })`);
+  const until = async (what, ok) => { for (const end = Date.now() + 10000; !ok(); await sleep(50)) assert.ok(Date.now() < end, `timed out: ${what}`); };
+  // The size the page tells main, noted next to the app's own listener.
+  await app.main(`globalThis.told = []; require('electron').ipcMain.on('session:resize', (_e, _id, c) => { told.push(c); })`);
+  const told = () => app.main('told.at(-1) || 0');
+  const width = (px) => app.eval(`document.querySelector('.split:not([hidden]) .pane').style.maxWidth = '${px}px'`);
+  const narrower = async (than) => { let c; for (const end = Date.now() + 10000; !(c = await told()) || c >= than; await sleep(50)) assert.ok(Date.now() < end, 'timed out: a narrower pane'); return c; };
+
+  await app.eval(`${connRow('box')}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+  await until('the sign-in', () => letIn);
+  await width(500); // while signing in
+  const first = await narrower(Infinity);
+  letIn();
+  await until('the request for a shell', () => giveShell);
+  assert.strictEqual(seen.sizes[0][0], first, 'the shell is asked for at the new size');
+  await width(300); // and once more, before the shell is there
+  const last = await narrower(first);
+  giveShell();
+  await until('the last size', () => seen.sizes.at(-1)[0] === last);
+
+  const text = `[...document.querySelectorAll('.split:not([hidden]) .xterm-rows')].map((x) => x.textContent).join(' ')`;
+  await app.waitFor(`${text}.includes('out: é€🍌.') && ${text}.includes('err: é€🍌.')`);
 });
 
 // The whole way to a new version, with a stand-in for GitHub and a small script as "the new AppImage".
