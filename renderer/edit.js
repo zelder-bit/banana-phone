@@ -26,6 +26,7 @@ export function editDialog({ refresh, connect, openInTree }) {
     const shares = shareRows(c.shares);
     const cmds = editCmds(c.commands);
     d.showModal();
+    $('#edit-dlg .edit-body').scrollTop = 0; // not where the last connection was left
     // Save on submit (Save, Save and connect, or Enter; Cancel is not a submit button). Not on close: Chromium can
     // deliver the close event late, after the dialog has already been reopened with other values.
     form.onsubmit = async (e) => {
@@ -82,7 +83,7 @@ function shareRows(saved) {
   };
   rows.replaceChildren();
   for (const s of saved?.length ? saved : [{}]) shareRow(s);
-  $('#share-add').onclick = () => shareRow();
+  $('#share-add').onclick = () => { shareRow(); rows.lastChild.scrollIntoView({ block: 'nearest' }); }; // it may land below what fits
   // Rows left empty are not folders.
   return () => [...rows.children]
     .map((r) => ({ path: r.querySelector('[name=sharePath]').value, writable: r.querySelector('[name=shareWritable]').checked })).filter((s) => s.path);

@@ -79,76 +79,84 @@
   <dialog id="edit-dlg">
     <form id="edit-form" class="dialog" method="dialog">
       <h2 id="edit-title">Connection</h2>
-      <label class="field">Name <input name="name" type="text" required></label>
-      <div class="row">
-        <label class="field">Type
-          <select name="protocol">
-            <option value="ssh">SSH (Linux)</option>
-            <option value="rdp">RDP (Windows / xrdp)</option>
-            <option value="vnc">VNC</option>
-            <option value="local">Local terminal</option>
-          </select>
-        </label>
-        <label class="field grow">Folder <input name="folder" type="text" list="folder-list" placeholder="Prod/Windows"></label>
-      </div>
-      <div class="row net">
-        <label class="field grow">Host <input name="host" type="text"></label>
-        <label class="field port">Port <input name="port" type="number" min="1" max="65535"></label>
-      </div>
-      <div class="row net">
-        <label class="field grow">Username <input name="username" type="text" autocomplete="off"></label>
-        <label class="field grow rdp-only">Domain <input name="domain" type="text" placeholder="CORP"></label>
-      </div>
-      <div class="row rdp-only">
-        <label class="check grow" title="Connect to the server's console (admin) session, like mstsc /admin"><input name="adminSession" type="checkbox"> Admin session (mstsc /admin)</label>
-        <label class="check grow" title="For a server that can only be reached through a Remote Desktop Gateway"><input name="viaGateway" type="checkbox"> Through a gateway</label>
-      </div>
-      <fieldset class="share-box rdp-only">
-        <legend>Shared folders <button class="btn small" type="button" id="share-add">Add a folder</button></legend>
-        <div id="share-rows"></div>
-        <p class="muted small">Shows up there as the drive “Shared on banana-phone”; several folders are folders in it. Read-only unless “Can change files” is ticked. You are asked to agree the first time you connect. Files changed here show there after a refresh (F5). Some servers are set to refuse shared drives.</p>
-      </fieldset>
-      <fieldset class="gateway-box rdp-only" hidden>
-        <legend>Remote Desktop Gateway</legend>
-        <div class="row">
-          <label class="field grow">Gateway host <input name="gatewayHost" type="text" autocomplete="off" spellcheck="false" placeholder="None: connects directly"></label>
-          <label class="field port">Port <input name="gatewayPort" type="number" min="1" max="65535" placeholder="443"></label>
+      <!-- only this part scrolls: the title and the buttons stay in view. Without autofocus on the name, a box that scrolls would take the focus itself -->
+      <div class="edit-body">
+        <div class="fields">
+          <label class="field">Name <input name="name" type="text" required autofocus></label>
+          <label class="field">Type
+            <select name="protocol">
+              <option value="ssh">SSH (Linux)</option>
+              <option value="rdp">RDP (Windows / xrdp)</option>
+              <option value="vnc">VNC</option>
+              <option value="local">Local terminal</option>
+            </select>
+          </label>
+          <label class="field">Folder <input name="folder" type="text" list="folder-list" placeholder="Prod/Windows"></label>
+          <label class="field">Tags <input name="tags" type="text" placeholder="comma, separated"></label>
         </div>
-        <div class="row">
-          <label class="field grow">Gateway username <input name="gatewayUsername" type="text" autocomplete="off"></label>
-          <label class="field grow">Gateway domain <input name="gatewayDomain" type="text" placeholder="CORP"></label>
-        </div>
-        <label class="field">Gateway password <input name="gatewayPassword" type="password" autocomplete="new-password"></label>
-        <label class="field">Server's certificate fingerprint (SHA-256) <input name="serverFingerprint" type="text" autocomplete="off" spellcheck="false" placeholder="AB:CD:… (64 letters and digits)"></label>
-        <p class="muted small">The server's certificate cannot be read from outside, so write its SHA-256 fingerprint here; banana-phone shows it when you connect to the server directly, from inside its network. The gateway's own certificate is remembered on first connect. Untick “Through a gateway” to connect directly and forget all of this.</p>
-      </fieldset>
-      <div class="row net">
-        <label class="field grow">Password <input name="password" type="password" autocomplete="new-password"></label>
-        <!-- beside the password, not on a line of its own: the RDP dialog is as tall as the window already -->
-        <label class="field remote-only" title="Which way copied text may go between this computer and the remote one. Text only.">Clipboard
-          <select name="clipboard">
-            <option value="both">Shared both ways</option>
-            <option value="toRemote">Only to the remote computer</option>
-            <option value="fromRemote">Only from the remote computer</option>
-            <option value="off">Not shared</option>
-          </select>
-        </label>
+        <section class="net" role="group" aria-labelledby="server-title">
+          <h3 id="server-title">Server and sign-in</h3>
+          <div class="fields">
+            <div class="row wide">
+              <label class="field grow">Host <input name="host" type="text"></label>
+              <label class="field port">Port <input name="port" type="number" min="1" max="65535"></label>
+            </div>
+            <label class="field">Username <input name="username" type="text" autocomplete="off"></label>
+            <label class="field rdp-only">Domain <input name="domain" type="text" placeholder="CORP"></label>
+            <label class="field">Password <input name="password" type="password" autocomplete="new-password"></label>
+            <label class="field ssh-only">Private key file <input name="keyPath" type="text" placeholder="~/.ssh/id_ed25519"></label>
+            <label class="check" id="clear-pw"><input name="clearPassword" type="checkbox"> Remove the saved password</label>
+          </div>
+        </section>
+        <section class="remote-only" role="group" aria-labelledby="session-title">
+          <h3 id="session-title">Session</h3>
+          <div class="fields">
+            <label class="field remote-only" title="Which way copied text may go between this computer and the remote one. Text only.">Clipboard
+              <select name="clipboard">
+                <option value="both">Shared both ways</option>
+                <option value="toRemote">Only to the remote computer</option>
+                <option value="fromRemote">Only from the remote computer</option>
+                <option value="off">Not shared</option>
+              </select>
+            </label>
+            <div class="checks rdp-only">
+              <label class="check" title="Connect to the server's console (admin) session, like mstsc /admin"><input name="adminSession" type="checkbox"> Admin session (mstsc /admin)</label>
+              <label class="check" title="For a server that can only be reached through a Remote Desktop Gateway"><input name="viaGateway" type="checkbox"> Through a gateway</label>
+            </div>
+          </div>
+        </section>
+        <section class="gateway-box rdp-only" role="group" aria-labelledby="gateway-title" hidden>
+          <h3 id="gateway-title">Remote Desktop Gateway</h3>
+          <div class="fields">
+            <div class="row wide">
+              <label class="field grow">Gateway host <input name="gatewayHost" type="text" autocomplete="off" spellcheck="false" placeholder="None: connects directly"></label>
+              <label class="field port">Port <input name="gatewayPort" type="number" min="1" max="65535" placeholder="443"></label>
+            </div>
+            <label class="field">Gateway username <input name="gatewayUsername" type="text" autocomplete="off"></label>
+            <label class="field">Gateway domain <input name="gatewayDomain" type="text" placeholder="CORP"></label>
+            <label class="field">Gateway password <input name="gatewayPassword" type="password" autocomplete="new-password"></label>
+            <label class="field wide">Server's certificate fingerprint (SHA-256) <input name="serverFingerprint" type="text" autocomplete="off" spellcheck="false" placeholder="AB:CD:… (64 letters and digits)"></label>
+          </div>
+          <p class="muted small">The server's certificate cannot be read from outside, so write its SHA-256 fingerprint here; banana-phone shows it when you connect to the server directly, from inside its network. The gateway's own certificate is remembered on first connect. Untick “Through a gateway” to connect directly and forget all of this.</p>
+        </section>
+        <section class="share-box rdp-only" role="group" aria-labelledby="share-title">
+          <div class="section-head"><h3 id="share-title">Shared folders</h3> <button class="btn small" type="button" id="share-add">Add a folder</button></div>
+          <div id="share-rows"></div>
+          <p class="muted small">Shows up there as the drive “Shared on banana-phone”; several folders are folders in it. Read-only unless “Can change files” is ticked. You are asked to agree the first time you connect. Files changed here show there after a refresh (F5). Some servers are set to refuse shared drives.</p>
+        </section>
+        <section class="cmds term-only" role="group" aria-labelledby="cmds-title">
+          <h3 id="cmds-title">Saved commands</h3>
+          <div class="fields">
+            <div class="row wide">
+              <label class="field grow">Command <select id="cmd-pick"></select></label>
+              <button class="btn" type="button" id="cmd-del">Delete</button>
+            </div>
+            <label class="field">Name <input id="cmd-name" type="text" autocomplete="off" placeholder="Attach tmux"></label>
+            <label class="field">Runs <input id="cmd-text" type="text" autocomplete="off" spellcheck="false" placeholder="tmux attach || tmux"></label>
+            <label class="check wide"><input id="cmd-start" type="checkbox"> Run on start</label>
+          </div>
+        </section>
       </div>
-      <label class="check net" id="clear-pw"><input name="clearPassword" type="checkbox"> Remove the saved password</label>
-      <label class="field ssh-only">Private key file <input name="keyPath" type="text" placeholder="~/.ssh/id_ed25519"></label>
-      <fieldset class="cmds term-only">
-        <legend>Saved commands</legend>
-        <div class="row">
-          <label class="field grow">Command <select id="cmd-pick"></select></label>
-          <button class="btn small" type="button" id="cmd-del">Delete</button>
-        </div>
-        <div class="row">
-          <label class="field">Name <input id="cmd-name" type="text" autocomplete="off" placeholder="Attach tmux"></label>
-          <label class="field grow">Runs <input id="cmd-text" type="text" autocomplete="off" spellcheck="false" placeholder="tmux attach || tmux"></label>
-        </div>
-        <label class="check"><input id="cmd-start" type="checkbox"> Run on start</label>
-      </fieldset>
-      <label class="field">Tags <input name="tags" type="text" placeholder="comma, separated"></label>
       <div class="actions">
         <button class="btn" type="button" data-cancel>Cancel</button>
         <button class="btn primary" value="ok">Save</button> <!-- before Save and connect: Enter presses the first submit button -->
