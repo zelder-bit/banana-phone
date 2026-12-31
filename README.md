@@ -57,7 +57,7 @@ banana-phone asks GitHub for the [latest release](https://github.com/zelder-bit/
 Bump `version` in `package.json`, merge to `main`, then tag that commit:
 
 ```bash
-git tag v0.5.5 && git push origin v0.5.5
+git tag v0.5.6 && git push origin v0.5.6
 ```
 
 The Release workflow runs the tests and the walkthrough check, builds the AppImage, and publishes a GitHub release with the AppImage and `requirements.txt` attached. The tag must match the version in `package.json`. Running copies offer the release as an update as soon as it is published; they find the AppImage by its name, `banana-phone-<version>.AppImage`, so keep that.
