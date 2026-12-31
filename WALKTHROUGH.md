@@ -2051,6 +2051,7 @@ document.querySelectorAll('[data-cancel]').forEach((b) => (b.onclick = () => b.c
 ```
 
 * The edit dialog is in `renderer/edit.js`. `editConn` fills it in, shows it and saves; three functions each look after a part (`passwordHints`, `shareRows`, `editCmds`), and `readForm` turns the filled-in form back into a connection.
+* Its fields are in sections (`.edit-body > section`), each a grid of two equal columns (`.fields`). The type of connection decides which sections and fields show. When they are taller than the window, only `.edit-body` scrolls: the title above it and the buttons below it stay in view. The name has `autofocus`, because otherwise the scrolling box would take the focus when the dialog opens.
 * It has two submit buttons, **Save** and **Save and connect**; the event's `submitter` is the one that was pressed. Save comes first in the HTML, so Enter only saves. Save and connect saves in the same way, then opens the saved connection in a new tab, as a double-click in the sidebar does. A session that is already open stays as it is. If main refuses the save, `await` throws, so nothing is connected:
 
 ```js
@@ -2895,7 +2896,7 @@ export function shareClipboard(client, target, bp, mode) {
 
 Each remote pane has its own `shareClipboard`, so with two desktops in a split, text goes to the one you click into.
 
-**Which way, per connection.** A remote computer can read what you copy here, passwords included, and can put text on your clipboard for you to paste here. So the edit dialog has a **Clipboard** choice for RDP and VNC connections, next to the password: shared both ways (as it always was, and what a connection saved before the choice existed gets), only to the remote computer, only from it, or not shared. It is saved on the connection as `clipboard`: `'both'`, `'toRemote'`, `'fromRemote'` or `'off'`.
+**Which way, per connection.** A remote computer can read what you copy here, passwords included, and can put text on your clipboard for you to paste here. So the edit dialog has a **Clipboard** choice for RDP and VNC connections, under **Session**: shared both ways (as it always was, and what a connection saved before the choice existed gets), only to the remote computer, only from it, or not shared. It is saved on the connection as `clipboard`: `'both'`, `'toRemote'`, `'fromRemote'` or `'off'`.
 
 ```html
         <label class="field remote-only" title="Which way copied text may go between this computer and the remote one. Text only.">Clipboard

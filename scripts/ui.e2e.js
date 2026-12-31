@@ -416,7 +416,9 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     // Stands in for the user choosing `dir` in the system's folder dialog, then clicks Choose… in that row.
     const choose = async (dir, row = 0) => {
       await app.main(`require('electron').dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [${JSON.stringify(dir)}] })`);
-      await app.click(`#share-rows .share-row:nth-child(${row + 1}) .share-pick`);
+      const pick = `#share-rows .share-row:nth-child(${row + 1}) .share-pick`;
+      await app.eval(`document.querySelector('${pick}').scrollIntoView({ block: 'nearest' })`); // as a person would, when the row is below what fits
+      await app.click(pick);
     };
     const sharePath = 'document.querySelector("#edit-form").elements.sharePath.value';
     const boxShown = 'document.querySelector("#edit-dlg .share-box").offsetParent !== null';
@@ -472,12 +474,12 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     t.after(() => fs.rmSync(second, { recursive: true, force: true }));
     const rows = `[...document.querySelectorAll('#share-rows .share-row')]`;
     const shown = () => app.eval(`JSON.stringify(${rows}.map((r) => [r.querySelector('[name=sharePath]').value, r.querySelector('[name=shareWritable]').checked]))`).then(JSON.parse);
-    // More rows make the dialog taller than the window, and it scrolls: Save is brought into view as a person would.
-    const save = async () => { await app.eval(`document.querySelector('#edit-dlg .btn.primary').scrollIntoView()`); await app.click('#edit-dlg .btn.primary'); };
+    const save = () => app.click('#edit-dlg .btn.primary');
     await editWinbox();
     await app.click('#share-add');
     await app.click('#share-add');
     assert.deepStrictEqual(await shown(), [[folder, true], ['', false], ['', false]]);
+    assert.ok(await app.eval(`${rows}[2].getBoundingClientRect().bottom <= document.querySelector('#edit-dlg .edit-body').getBoundingClientRect().bottom + 1`), 'a row just added is in view');
     assert.ok(await app.eval(`${rows}.every((r) => r.querySelector('[name=sharePath]').readOnly)`), 'no row can be typed in');
     await choose(second, 2);
     await app.waitFor(`${rows}[2].querySelector('[name=sharePath]').value === ${JSON.stringify(second)}`);
@@ -596,8 +598,8 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
   await t.test('gateway: RDP only, its password never shown, a fingerprint that is not SHA-256 refused, unticked to connect directly', async () => {
     const boxShown = 'document.querySelector("#edit-dlg .gateway-box").offsetParent !== null';
     const tickShown = 'document.querySelector("#edit-form [name=viaGateway]").offsetParent !== null';
-    // With the gateway's fields showing the dialog scrolls and Save may be out of sight, so it is saved the way Enter does.
-    const save = () => app.eval('document.querySelector("#edit-form").requestSubmit()');
+    // With the gateway's fields showing the dialog is taller than the window: its middle scrolls, and Save stays in view for a real click.
+    const save = () => app.click('#edit-dlg .btn.primary');
     const gwbox = '(async () => JSON.stringify((await window.bp.get()).connections.find((c) => c.name === "gwbox") || null))()';
     const onDisk = () => app.onDisk('gwbox');
     const fp = 'ab'.repeat(32);
@@ -611,6 +613,7 @@ test('tabs, splits, gutter and dialogs', { timeout: 120000 }, async (t) => {
     await app.click('#edit-form [name=viaGateway]');
     await app.fill({ gatewayHost: 'gw.test', gatewayUsername: 'me', gatewayPassword: 'gw-secret', serverFingerprint: 'ab'.repeat(20) });
     assert.ok(await app.eval(boxShown), 'gateway fields shown once ticked');
+    assert.ok(await app.eval('(() => { const b = document.querySelector("#edit-dlg .edit-body"); return b.scrollHeight > b.clientHeight; })()'), 'the fields scroll');
     await save();
     await app.waitFor(`/fingerprint must be the SHA-256/.test(document.querySelector('#toast').textContent)`);
     assert.strictEqual(await app.eval(gwbox), 'null', 'a SHA-1 thumbprint is not saved as the fingerprint');
